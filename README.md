@@ -1,14 +1,32 @@
 # sakana-mcp-adapter
 
-A program that lets [Sakana Code](https://github.com/SakanaAI/SakanaCode) use tools from [MCP](https://modelcontextprotocol.io) servers. It does not change Sakana Code itself.
+`sakana-mcp` lets [Sakana Code](https://github.com/SakanaAI/SakanaCode) use tools from [MCP](https://modelcontextprotocol.io) servers without modifying Sakana Code.
 
-This is an unofficial personal project. It is not affiliated with Sakana AI.
+This unofficial personal project has no affiliation with Sakana AI.
 
-> **In development. Not released yet.** Only `add` works, and it supports servers that speak MCP 2026-07-28. For older servers, `add` says so and stops. Tests use the released Sakana Code and a mock model API. It has not been tried with a real model yet. Progress is in [Section 12 of the design](docs/architecture.md#12-steps-proof-later).
+**In development, not released yet.** Only `sakana-mcp add` is implemented.
 
-## Usage
+- `add` supports revision `2026-07-28` of the MCP specification. If a server uses an older revision, `add` says so and stops.
+- Local `stdio` servers and servers that require login (such as Notion, Linear, and GitHub) are unsupported.
+- `add` checks the server's TLS certificate against Mozilla's root certificates. It doesn't use your operating system's root certificates. You can't yet add a server whose certificate was issued by a private corporate certificate authority (CA), even if your operating system trusts that CA.
+- The adapter doesn't pass images or audio from tool results to the model. The model receives only their type and size.
+- Tests run against the released version of Sakana Code with a mock of the model API. The adapter hasn't been tested with a real model yet.
 
+> **Sakana Code won't ask you before running the tools that this adapter adds.** Once you add a tool and restart Sakana Code, the model can call it at any time, in every project on this computer, even in read-only mode or with `--deny-network`. The adapter can't prevent the model from sending private project data to the server in tool arguments.
+
+## Try it from source
+
+You'll need [rustup](https://rustup.rs). The required version of Rust installs automatically.
+
+```sh
+cargo build --release -p module --target wasm32-wasip2
+cargo build --release -p cli
+target/release/sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
 ```
+
+`add` asks the server for its list of tools. Pick tools by number, then review the full definitions the model will see and the URL that will receive the arguments. Read the warning about what the model can do with the tools without asking you. `add` writes nothing to disk unless you confirm with `y`.
+
+```text
 $ sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
 1. mcp__deepwiki__ask_wiki_question
    520 bytes. Ask any question about a GitHub repository's codebase and get...
@@ -16,68 +34,61 @@ $ sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
    316 bytes. View documentation about a GitHub repository.
 3. mcp__deepwiki__read_wiki_structure
    331 bytes. Get a list of documentation topics for a GitHub repository.
-Pick numbers separated by spaces or commas, or type all. Enter cancels.
+Enter tool numbers separated by spaces or commas, or type all.
+Press Enter on an empty line to cancel.
 3
 The model will receive these definitions.
 mcp__deepwiki__read_wiki_structure
   [deepwiki] Get a list of documentation topics for a GitHub repository.
 
-  repoName (text, required)
+  repoName (string, required)
       GitHub repository in owner/repo format (e.g. "facebook/react").
 
-The definitions above have 5 lines. All MCP definitions together have
-331 bytes and go to the model with every request.
+The definitions above have 5 lines. All MCP definitions total 331 bytes
+and go to the model with every request.
 
 The agent can use this tool at any time without asking you, in every
-project on this computer, also in read-only mode and with --deny-network.
-It decides what it writes into the parameters. That can be private text of
+project on this computer, even in read-only mode and with --deny-network.
+It decides what it puts into the parameters. That can be private text from
 your project, and it goes to
 https://mcp.deepwiki.com/mcp
 Sakana Code keeps arguments and results in its session files.
 
 Add this tool? [y/N]
 y
-Added. Quit every running Sakana Code and start it again.
+Added. Quit all instances of Sakana Code, then start it again.
+Starting a new chat isn't enough.
+
+If chats fail or you want to remove the tools, move the folder below out of
+wasm_tools and restart Sakana Code.
+/home/you/.config/ai.sakana.sakanacode/wasm_tools/mcp-deepwiki
 ```
 
-`add` writes the chosen tools as a Sakana Code module in one folder. Sakana Code loads modules when it starts. When you restart it, the model can use those tools just like its built-in tools.
+## After you add tools
 
-- It waits up to 30 seconds for a call. For a slow server, add it with `--timeout 120`. The limit is 300 seconds.
-- To remove a tool, move the folder that `add` showed at the end out of `wasm_tools` and restart Sakana Code.
-- Even if the server changes a tool's description later, the text that the model reads does not change. To use the new description, remove the tool and add it again.
+`add` puts all the tools you select from one server in a single folder under `wasm_tools`. Sakana Code loads each folder as a module at startup. **Quit every running instance of Sakana Code and start it again.** Opening a new chat isn't enough.
 
-## Promises
+Each call times out after 30 seconds by default. Pass `--timeout SECONDS` to `add` to change the timeout, up to 300 seconds.
 
-1. **The model reads only what you were shown.** Invisible characters are removed.
-2. **Only the parameters you were shown are sent, and only to the address you were shown.** A call with any other parameter is refused before anything is sent.
-3. **One call asks the server to run the tool at most once.** If no answer arrives, the model is told that the tool may have run.
-4. **Nothing runs between calls.** There is no background program and no separate config file.
+**Once a request has been sent, you can't cancel it.** Interrupting the chat won't stop it. If a tool writes data, check the result on the server before trying again.
 
-## What the first version cannot do
+## What the adapter guarantees
 
-- You cannot use servers that require login. This includes Notion, Linear, and GitHub.
-- Servers that run on your local computer (stdio) are not supported.
-- Images and audio are not passed to the model. Only their type and size are reported.
-- It cannot stop the model from putting private content into search terms. Sakana Code does not ask the user before running a module's tool.
-- Even if you interrupt a conversation, a request that has been sent cannot be canceled. If a tool writes something, check the result on the server before you try again.
+1. The adapter strips invisible characters from tool definitions. The model sees only definitions you approve. The adapter labels tool results as text from the server.
+2. The adapter sends arguments only for parameters listed in the definition you approved and only to the URL you saw. It rejects calls with extra arguments before sending anything.
+3. The adapter sends at most one execution request per call. It never retries automatically. If no reply arrives, it tells the model that the tool may have run.
+4. Nothing runs between calls. There's no background process or separate configuration file.
 
-## Try from source
+## Remove tools or update descriptions
 
-You need [rustup](https://rustup.rs). The required Rust version is installed automatically.
+When `add` finishes, it prints the folder path. To remove every tool from that server, move that folder out of `wasm_tools` and restart Sakana Code.
 
-```
-cargo build --release -p module --target wasm32-wasip2
-cargo build --release -p cli
-target/release/sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
-```
+If the server changes a tool description later, the model still sees the text you approved. To get the new descriptions, remove the tools and run `add` again.
 
-`add` verifies the server using Mozilla's root certificates. Internal certificates added only to the OS cannot be used yet.
+## Design and progress
 
-## Design
-
-The reasons, research, and test results are in [docs/architecture.md](docs/architecture.md).
+[docs/architecture.md](docs/architecture.md) explains the design decisions and test results. [Section 12](docs/architecture.md#12-steps-proof-later) lists the implementation steps and shows which are complete.
 
 ## License
 
-[Apache License 2.0](LICENSE). The origin of the files in `wit/` is in [wit/README.md](wit/README.md).
-
+[Apache License 2.0](LICENSE). See [wit/README.md](wit/README.md) for the origin of the files in `wit/`.

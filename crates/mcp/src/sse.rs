@@ -25,9 +25,9 @@ pub(crate) fn first<T>(
         }
         if field.is_empty() {
             if !data.is_empty()
-                && let Some(answer) = parse(&data)
+                && let Some(response) = parse(&data)
             {
-                return Ok(Some(answer));
+                return Ok(Some(response));
             }
             data.clear();
         } else if let Some(value) = field.strip_prefix(b"data:") {

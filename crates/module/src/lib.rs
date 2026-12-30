@@ -35,7 +35,8 @@ impl Guest for Component {
     }
 }
 
-/// Validate the manifest and arguments before opening a transport. Return Sakana Code's tool output.
+/// Validate the manifest and arguments before creating the HTTP client.
+/// Return the tool output to Sakana Code.
 pub fn invoke<H: mcp::Http>(
     parameters: &str,
     tool: &str,

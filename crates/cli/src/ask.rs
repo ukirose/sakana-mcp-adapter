@@ -62,16 +62,16 @@ pub(crate) fn select(
     }
     writeln!(
         out,
-        "Pick numbers separated by spaces or commas, or type all. Enter cancels."
+        "Enter tool numbers separated by spaces or commas, or type all.\nPress Enter on an empty line to cancel."
     )?;
     out.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
-    if answer.trim() == "all" {
+    let mut selection = String::new();
+    input.read_line(&mut selection)?;
+    if selection.trim() == "all" {
         return Ok(tools);
     }
     let mut numbers = BTreeSet::new();
-    for part in answer
+    for part in selection
         .split(|c: char| c == ',' || c.is_whitespace())
         .filter(|s| !s.is_empty())
     {
@@ -79,7 +79,7 @@ pub(crate) fn select(
             .parse::<usize>()
             .ok()
             .filter(|n| (1..=tools.len()).contains(n))
-            .ok_or("Invalid tool number. Nothing was added.")?;
+            .ok_or("Invalid tool number. Nothing was added. Use a number from the list.")?;
         numbers.insert(n);
     }
     Ok(tools
@@ -118,15 +118,15 @@ fn list_label(item: &Value) -> Option<&'static str> {
     }
     match item["type"].as_str()? {
         "object" => Some("list of objects"),
-        "string" => Some("list of texts"),
+        "string" => Some("list of strings"),
         "integer" => Some("list of integers"),
         "number" => Some("list of numbers"),
         _ => None,
     }
 }
 
-// Read the exact schema that Approved writes to [[tools]]. Keep simple lists
-// on one line, but give an item's own limits and description their own line.
+// Use the same schema that Approved writes to [[tools]]. Keep simple lists
+// on one line. Show item limits and descriptions on separate lines.
 fn parameter(out: &mut String, name: &str, field: &Value, required: bool, indent: &str) {
     let ty = &field["type"];
     let item = &field["items"];
@@ -134,9 +134,7 @@ fn parameter(out: &mut String, name: &str, field: &Value, required: bool, indent
     let kind = ty.as_str().or_else(|| ty[0].as_str());
     let list = list_label(item);
     let label = match kind {
-        Some("string") if ty[1] == "array" => "text or list of texts",
-        Some("string") => "text",
-        Some("boolean") => "true or false",
+        Some("string") if ty[1] == "array" => "string or list of strings",
         Some("array") => list.unwrap_or("list"),
         Some(other) => other,
         None => unreachable!("Approved always supplies a parameter type"),
@@ -220,12 +218,12 @@ pub(crate) fn confirm(
     };
     writeln!(
         out,
-        "The definitions above have {lines} {unit}. All MCP definitions together have
-{total} bytes and go to the model with every request.
+        "The definitions above have {lines} {unit}. All MCP definitions total {total} bytes
+and go to the model with every request.
 
 The agent can use {subject} at any time without asking you, in every
-project on this computer, also in read-only mode and with --deny-network.
-It decides what it writes into the parameters. That can be private text of
+project on this computer, even in read-only mode and with --deny-network.
+It decides what it puts into the parameters. That can be private text from
 your project, and it goes to
 {endpoint}
 Sakana Code keeps arguments and results in its session files.
@@ -233,10 +231,10 @@ Sakana Code keeps arguments and results in its session files.
 Add {choice}? [y/N]"
     )?;
     out.flush()?;
-    let mut answer = String::new();
-    input.read_line(&mut answer)?;
+    let mut confirmation = String::new();
+    input.read_line(&mut confirmation)?;
     Ok(matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
+        confirmation.trim().to_ascii_lowercase().as_str(),
         "y" | "yes"
     ))
 }

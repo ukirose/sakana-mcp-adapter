@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 type Object = Map<String, Value>;
 type Result<T> = std::result::Result<T, String>;
 
-/// Only translated fields can enter either half of the manifest.
+/// The tool definitions and permissions in the manifest contain only translated fields.
 pub(crate) struct Approved {
     exposed: String,
     pub definition: Value,
@@ -71,7 +71,7 @@ fn choices<T: DeserializeOwned + Eq + std::hash::Hash>(
     let values = take::<Vec<T>>(s, "enum")?;
     if let Some(items) = &values {
         if items.is_empty() {
-            return Err("invalid enum value".into());
+            return Err("enum must contain at least one value".into());
         }
         let mut seen = std::collections::HashSet::new();
         for item in items {
@@ -103,7 +103,7 @@ fn bounds<T: DeserializeOwned>(
     if let (Some(l), Some(h)) = (&min, &max)
         && above(l, h)
     {
-        return Err(format!("{lo} above {hi}"));
+        return Err(format!("{lo} exceeds {hi}"));
     }
     Ok(Bounds { min, max })
 }
@@ -132,10 +132,10 @@ impl Fields {
         let mut properties = BTreeMap::new();
         for (name, value) in take::<Object>(s, "properties")?.unwrap_or_default() {
             if name.is_empty() || !name.chars().all(visible) {
-                return Err("invisible parameter name".into());
+                return Err("parameter name is empty or contains invisible characters".into());
             }
             if name == "_ctx" {
-                return Err("reserved parameter _ctx".into());
+                return Err("_ctx is a reserved parameter name".into());
             }
             let field = Field::parse(value, depth + 1).map_err(|e| format!("{name}: {e}"))?;
             properties.insert(name, field);
@@ -144,10 +144,10 @@ impl Fields {
         let mut seen = BTreeSet::new();
         for name in &required {
             if !properties.contains_key(name) {
-                return Err("required names an unknown parameter".into());
+                return Err("'required' refers to an undefined parameter".into());
             }
             if !seen.insert(name) {
-                return Err("duplicate required name".into());
+                return Err("a parameter name appears more than once in 'required'".into());
             }
         }
         Ok(Self {
@@ -216,7 +216,9 @@ impl Kind {
             "boolean" => Self::Flag,
             "object" => Self::Record(Fields::parse(s, depth)?),
             "array" => {
-                let items = s.remove("items").ok_or("array without items")?;
+                let items = s
+                    .remove("items")
+                    .ok_or("array schema is missing the 'items' keyword")?;
                 let item = Field::parse(items, depth + 1).map_err(|e| format!("items: {e}"))?;
                 Self::List(
                     bounds(s, "minItems", "maxItems", length, |a, b| a > b)?,
@@ -344,7 +346,7 @@ impl Approved {
             .and_then(|v| v.get("taskSupport"))
             .is_some_and(|v| v == "required")
         {
-            return Err("taskSupport is required".into());
+            return Err("taskSupport is set to 'required'".into());
         }
         let read_only = tool
             .metadata
@@ -364,7 +366,7 @@ impl Approved {
             ..
         } = field
         else {
-            return Err("top level must be an object".into());
+            return Err("the top-level schema must describe an object".into());
         };
         let full = format!("mcp__{server}__{}", tool.name);
         let mut exposed = full.replace(
@@ -396,11 +398,11 @@ impl Approved {
         };
         let preview = crate::ask::preview(&heading, &definition);
         if preview.lines().count() > 200 {
-            return Err("definition takes more than 200 lines on screen".into());
+            return Err("the definition spans more than 200 lines on screen".into());
         }
         let hint = match read_only {
-            Some(true) => ", says it only reads",
-            Some(false) => ", says it can change things",
+            Some(true) => ", server says read-only",
+            Some(false) => ", server says it can make changes",
             None => "",
         };
         let first = text.lines().next().unwrap_or_default();
