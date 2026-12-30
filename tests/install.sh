@@ -121,7 +121,7 @@ refuse 'uses .. below a folder that does not exist. Nothing was installed.' --di
 
 start 'wrong arguments'
 refuse 'Usage: install.sh' latest
-refuse 'Set HOME, or name a folder with --dir. Nothing was installed.' --dir
+refuse 'Specify a folder after --dir. To use the default, omit --dir and set HOME. Nothing was installed.' --dir
 
 # From here on, uname reports the platform in $platform.
 cat >"$fake/uname" <<'END'
@@ -144,7 +144,7 @@ done
 
 for platform in 'FreeBSD amd64' 'Linux riscv64' 'MINGW64_NT-10.0 x86_64'; do
   start "unknown platform $platform"
-  refuse "There is no program for $platform, only for macOS and Linux"
+  refuse "This installer does not support $platform. It supports macOS and Linux"
 done
 
 # A download of install.sh can stop after any byte. Every byte of the last line counts.

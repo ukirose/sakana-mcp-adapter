@@ -88,27 +88,27 @@ If the server changes a tool description later, the model still sees the text yo
 
 ## Install a release
 
-**There's no release yet, so there's nothing to download.** This repository has the files for the first one: [install.sh](install.sh) and a [workflow](.github/workflows/release.yml) that builds `sakana-mcp` for macOS and Linux on arm64 and x86_64. Each archive also has the licences of the code in the program, in `THIRD-PARTY-LICENSES.txt`.
+**There's no release to download yet.** This repository includes [install.sh](install.sh) and a [release workflow](.github/workflows/release.yml). The workflow builds `sakana-mcp` for macOS and Linux on arm64 and x86_64. Each archive includes `LICENSE` for `sakana-mcp` and `THIRD-PARTY-LICENSES.txt` for its dependencies.
 
 ```sh
 sh install.sh [VERSION] [--dir FOLDER]
 ```
 
-`install.sh` gets the program for your computer from the latest release or from `VERSION`. It checks the checksum before it unpacks anything, then puts `sakana-mcp` in `~/.local/bin` or in `FOLDER`. It doesn't use `sudo` or change your shell profile. If something goes wrong, it says so and leaves nothing behind. That's what happens today because it finds no release.
+Once a release is available, `install.sh` downloads the archive for your platform. It uses the latest release unless you specify `VERSION`. Before extracting `sakana-mcp`, the script verifies the archive's checksum. It installs the program in `~/.local/bin` unless you specify `FOLDER` with `--dir`. It doesn't use `sudo` or change your shell profile. If a download fails, the script reports the error. On exit, it tries to remove its temporary files. Until the first release, the download of `SHA256SUMS` fails.
 
-Apple hasn't notarized the macOS programs. If you download an archive with a browser, macOS may refuse to open `sakana-mcp`. This doesn't normally happen with `install.sh`. To allow the program, [check the download](#check-a-download) and try to start the program once. Then open **System Settings** > **Privacy & Security** and click **Open Anyway**. [Apple explains these steps](https://support.apple.com/en-us/102445).
+Apple hasn't notarized the macOS programs. If you download an archive with a browser, macOS may refuse to open `sakana-mcp`. [Check the download](#check-a-download) before you try to run `sakana-mcp`. If macOS cannot verify the developer, open **System Settings** > **Privacy & Security**. Click **Open Anyway** only if you trust the download. [Apple explains these steps](https://support.apple.com/en-us/102445).
 
 ## Check a download
 
-There's no release yet, so you can't run these checks today. They're for an archive that you download yourself. Put it in the same folder as `SHA256SUMS` from the same release.
+There's no release yet. To check a manual download, save the archive and `SHA256SUMS` from the same release in one folder. The examples use the macOS archive for arm64. Run both commands in that folder with your archive's filename.
 
-The checksum shows that the archive arrived intact. `install.sh` checks it for you. On Linux, you can use `sha256sum -c` instead of `shasum -a 256 -c`.
+Compare the archive's checksum with the value in `SHA256SUMS` to detect download errors. `install.sh` does this for you. On Linux, you can use `sha256sum -c` instead of `shasum -a 256 -c`.
 
 ```sh
 grep sakana-mcp-aarch64-apple-darwin.tar.gz SHA256SUMS | shasum -a 256 -c
 ```
 
-The attestation shows that a workflow in this repository built the archive. `install.sh` doesn't check it. You need the [GitHub CLI](https://cli.github.com) and a GitHub login.
+The next command checks that a workflow in this repository signed a build attestation for your archive. `install.sh` does not verify the attestation. You need the [GitHub CLI](https://cli.github.com) and a GitHub login.
 
 ```sh
 gh attestation verify sakana-mcp-aarch64-apple-darwin.tar.gz --repo ukirose/sakana-mcp-adapter

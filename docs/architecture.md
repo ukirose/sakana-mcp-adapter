@@ -500,7 +500,7 @@ The host prefixes each log entry with the module ID. The module records only the
 | A project that tries to add a server | `sakana-mcp` reads no project files. | |
 | The agent running `sakana-mcp add` | In the standard permission mode, the agent cannot write to the installation folder. | With full access, the agent can already write there. |
 | The module itself | **Run.** With plain `std`, the component imports no file or socket operations. A test compares the built component with a list of allowed imports. A single call to `std::fs` would add Wasm filesystem imports. | |
-| A modified download | There is no release yet, and the README describes building from source. `install.sh` checks the checksum before it unpacks. The README explains how to verify the build attestation. | The checksum comes from the same release as the archive. Attestation verification protects only users who perform it. |
+| A modified download | There is no release yet. The README describes building from source. `install.sh` verifies the archive's checksum before extracting `sakana-mcp`. The README explains how to verify the build attestation. | The checksum comes from the same release as the archive. `install.sh` does not verify the build attestation. |
 
 ## 12. Steps, proof, later
 
@@ -556,17 +556,17 @@ The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_C
 | 4. 0.1 | Provide builds for macOS and Linux on arm64 and x86_64, with static Linux binaries. Build and test the Wasm component first. Verify that the finished program writes those exact bytes. Provide `install.sh`, checksums, build attestation, and verification instructions in the README. Manually perform a search and a read on one server of each revision. Record the tool names and test date in the README. |
 | 5. Login | Establish how the program and the module can each obtain access without sharing a secret. See the open question below. |
 
-**Step 4 so far.** There is no release and no tag. The repository has the files for the first release. `.github/workflows/release.yml` runs for a tag `v*`. It also runs as a dry run on pull requests that change its files or `Cargo.lock`, and when a maintainer starts it.
+**Step 4 so far.** There is no release and no tag. The repository contains `install.sh` and the release workflow. GitHub runs `.github/workflows/release.yml` when someone pushes a tag that matches `v*`. A pull request triggers a dry run if it changes `Cargo.lock` or another file listed under `pull_request.paths`. Manual runs are also dry runs.
 
 | Job | What it does |
 |---|---|
-| `component` | Builds the Wasm component once. Runs the library tests and the `command`, `imports`, and `e2e` tests with it on Linux. |
-| `licences` | Writes `THIRD-PARTY-LICENSES.txt` with cargo-about. Fails for a licence that `about.toml` does not accept and for a crate without a licence text. A part written by hand covers the libraries that come with the Rust compiler. |
-| `program` | Runs on macOS and Linux, on arm64 and x86_64. Tests `install.sh`. Builds the program with the component from the first job and packs it with `LICENSE`, `README.md`, and `THIRD-PARTY-LICENSES.txt`. Installs the archive with `install.sh`, checks `--version`, and runs `add` against a mock MCP server. The Wasm file that `add` writes must have the same bytes as the component. On Linux, the program must also run in a root folder that holds nothing else. |
-| `checksums` | Collects the four archives, `SHA256SUMS`, and `install.sh`. Checks the list of files, modes, and owners in each archive. |
-| `attest` and `draft` | Run only for a pushed tag that matches the version in `Cargo.toml`. They attest the archives and create a draft release. They have never run. |
+| `component` | Builds the Wasm component once. Runs the library tests and the `command`, `imports`, and `e2e` tests on Linux. |
+| `licences` | Writes `THIRD-PARTY-LICENSES.txt` with `cargo-about`. Fails if no licence option for a dependency meets the rules in `about.toml`. Also fails if a licence in the report has no source path. A handwritten section in `about.hbs` covers the libraries that come with the Rust compiler. |
+| `program` | Runs on macOS and Linux, on arm64 and x86_64. Tests `install.sh`. Builds `sakana-mcp` with the Wasm component from the `component` job. Packages the program with `LICENSE`, `README.md`, and `THIRD-PARTY-LICENSES.txt`. Uses `install.sh` to install `sakana-mcp` from the archive. Checks `--version`. Runs `add` against a mock MCP server. The Wasm file that `add` writes must have the same bytes as the component. On Linux, uses `chroot` to run `sakana-mcp --version` with no other files in the root directory. |
+| `checksums` | Collects the four archives. Combines their checksums into `SHA256SUMS`. Verifies each archive against `SHA256SUMS`. Checks the list of files, modes, and owners in each archive. Copies `install.sh` into the release folder. |
+| `attest` and `draft` | Run only on a tag push. The tag must consist of `v` followed by the version in `Cargo.toml`. `attest` creates a build attestation for all four archives. `draft` creates a draft release. Neither job has run yet. |
 
-The manual search and read on one server of each revision remain open, and so does the CI below.
+Step 4 still requires manual tests of search and read operations on one server per MCP revision. The CI changes below are also pending.
 
 **CI planned for step 4.** The plan calls for the full automated test suite on Linux and macOS and for testing with the released `sakana` from its own installer. Developers will still have no need to build Sakana Code. Locally, they can run the native tests for the part they change.
 

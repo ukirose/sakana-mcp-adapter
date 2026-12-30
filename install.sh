@@ -1,14 +1,14 @@
 #!/bin/sh
-# Install sakana-mcp from a release on GitHub. This needs curl and tar.
+# Install sakana-mcp from a release on GitHub. You need curl, tar, and either sha256sum or shasum.
 #
-# The last line starts everything, so a cut download of this file runs nothing.
-# SAKANA_MCP_RELEASE can name a local folder to use instead of GitHub, for tests.
+# Installation starts only after the shell reads the closing brace on the last line.
+# Tests can use SAKANA_MCP_RELEASE to read files from a local folder instead of GitHub.
 
 main() {
   set -eu
 
   usage='Usage: install.sh [VERSION] [--dir FOLDER]
-  VERSION  A release such as 0.1.0. The default is the latest release.
+  VERSION  A version number such as 0.1.0. The default is the latest release.
   FOLDER   Where to put sakana-mcp. The default is ~/.local/bin.'
 
   fail() {
@@ -45,11 +45,11 @@ main() {
     'Darwin x86_64') target=x86_64-apple-darwin ;;
     'Linux aarch64') target=aarch64-unknown-linux-musl ;;
     'Linux x86_64') target=x86_64-unknown-linux-musl ;;
-    *) fail "There is no program for $platform, only for macOS and Linux on arm64 and x86_64." ;;
+    *) fail "This installer does not support $platform. It supports macOS and Linux on arm64 and x86_64." ;;
   esac
   name=sakana-mcp-$target
 
-  [ -n "$dir" ] || fail 'Set HOME, or name a folder with --dir.'
+  [ -n "$dir" ] || fail 'Specify a folder after --dir. To use the default, omit --dir and set HOME.'
   case $dir in
     /*) ;;
     *) dir=$PWD/$dir ;;
@@ -57,8 +57,8 @@ main() {
   [ ! -d "$dir/sakana-mcp" ] || fail "$dir/sakana-mcp is a folder."
 
   # Work in a hidden folder inside FOLDER, so that one rename installs the program.
-  # At the end, remove the hidden folder and every folder that mkdir made and that
-  # is still empty. After a failure, that is all of them.
+  # On exit, remove the hidden folder.
+  # Then try to remove any empty folders that mkdir created.
   existing=$dir
   while [ ! -d "$existing" ]; do existing=$(dirname "$existing"); done
   case ${dir#"$existing"}/ in

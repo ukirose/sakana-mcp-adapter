@@ -49,21 +49,21 @@ cargo test --locked -p cli --test everything -- --ignored
 
 ### Release files
 
-These tests run `install.sh` with a temporary `HOME` and a local folder instead of GitHub.
+`shellcheck` reads both scripts without running them. `tests/install.sh` runs `install.sh` with a temporary `HOME`. The tests use release files from a local folder instead of GitHub.
 
 ```sh
 shellcheck install.sh tests/install.sh
 sh tests/install.sh
 ```
 
-[release.yml](.github/workflows/release.yml) builds and tests the files of a release on macOS and Linux. On a PR that changes the workflow, its files, or `Cargo.lock`, it's a dry run that signs and publishes nothing. A maintainer can also start a dry run for any branch in the **Actions** tab.
+[release.yml](.github/workflows/release.yml) builds and tests the release files on macOS and Linux. A PR triggers a dry run if it changes `Cargo.lock` or another file listed under `pull_request.paths`. A dry run skips the `attest` and `draft` jobs. A maintainer can also start a dry run for any branch in the **Actions** tab.
 
-The dry run fails if a crate has no licence text, or a licence that [about.toml](about.toml) doesn't accept.
+For each dependency it checks, `cargo-about` must find a licence that [about.toml](about.toml) allows. The dry run also fails if a licence in the report has no source path.
 
 There's no release yet. This is how a maintainer makes one.
 
-1. Set the version in [Cargo.toml](Cargo.toml), and rename `Unreleased` in [CHANGELOG.md](CHANGELOG.md) to that version. Update every text that says there's no release.
-2. Push a tag that matches the version, such as `v0.1.0`. The workflow attests the archives and creates a draft release. These two jobs have never run.
+1. Set the version in [Cargo.toml](Cargo.toml). If you change it, update `Cargo.lock` too. Replace the `Unreleased` heading in [CHANGELOG.md](CHANGELOG.md) with that version. Update any text that says there's no release.
+2. Push a tag with `v` followed by the version number, such as `v0.1.0`. After the checks pass, `attest` creates a build attestation for all four archives. Then `draft` creates a draft release. Neither job has run yet.
 3. Check the draft, then publish it.
 
 ## What to preserve
