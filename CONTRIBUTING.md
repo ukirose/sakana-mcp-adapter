@@ -1,0 +1,60 @@
+# Contributing to sakana-mcp-adapter
+
+I'm developing this unofficial adapter as a personal project. There's no release yet.
+
+## Report a problem
+
+The most useful reports are about servers whose tools `sakana-mcp add NAME URL` can't add to Sakana Code and messages that don't explain what went wrong.
+
+[Open a bug report](https://github.com/ukirose/sakana-mcp-adapter/issues/new?template=bug_report.yml) and include the output of `add` and the server URL if it's public. Remove tokens and private text first.
+
+Keep vulnerabilities out of public issues. Follow [SECURITY.md](SECURITY.md) to report them privately.
+
+## Before you start
+
+For a small fix, go straight to a pull request (PR).
+
+Section 12 of [docs/architecture.md](docs/architecture.md) lays out implementation steps 1 through 5. Open an issue first to discuss a new feature or work that skips ahead to a later step.
+
+## Run the checks
+
+Install `rustup`. It reads [rust-toolchain.toml](rust-toolchain.toml) and automatically installs the specified Rust version and the `wasm32-wasip2` target.
+
+Build `module` before `cli` because `cli` embeds the resulting Wasm. CI runs these commands in order.
+
+```sh
+cargo fmt --check
+cargo build --locked --release -p module --target wasm32-wasip2
+cargo clippy --locked --all-targets -- -D warnings
+cargo clippy --locked -p module --target wasm32-wasip2 -- -D warnings
+cargo test --locked --workspace --lib
+cargo test --locked -p cli --test imports --test command
+```
+
+### End-to-end tests
+
+Set `SAKANA_BIN` to the path of the Sakana Code 0.2.1 executable, then run the tests.
+
+```sh
+cargo test --locked -p cli --test e2e -- --ignored --test-threads=1
+```
+
+These tests run the real Sakana Code with a temporary directory as `HOME`. They mock the MCP server and model API. They never touch your Sakana Code settings or call a real model. CI runs them on Linux and macOS.
+
+## What to preserve
+
+- Keep the four guarantees in the [README](README.md). If your change affects any of them, say which ones in the PR.
+- `crates/mcp` and `crates/module` must never panic.
+- The Wasm must not import filesystem or socket capabilities. The `imports` test checks this.
+- Never retry `tools/call` automatically.
+- To support a new tool definition format, name a real server that uses it and add a test. In `testdata/`, keep only the structure and rewrite the server's text in your own words.
+- If behavior changes, update [docs/architecture.md](docs/architecture.md) in the same PR.
+- Explain why each new dependency is necessary.
+
+## Pull requests
+
+Keep each PR to one change. Use the [PR template](.github/pull_request_template.md) and keep all four headings.
+
+`gh pr create --body-file` doesn't include the template automatically. Copy the template into your PR body file and fill it in.
+
+Contributions are accepted under the Apache License 2.0.
