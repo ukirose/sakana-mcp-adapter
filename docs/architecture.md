@@ -572,7 +572,7 @@ The `e2e` job downloads the Sakana Code release archive directly, checks its SHA
 
 The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_CONFIG_HOME`, and `XDG_CACHE_HOME`. They determine success from what the mock MCP server and model API receive. The exit code of `sakana` alone cannot establish success.
 
-**Step 3 so far.** `list` and `remove` are done. `sync` remains. The tests stop `remove` after each change, run two commands at the same time, and cut a manifest at every byte. They cover damaged and foreign folders, links at every level, and 200 tools. Two of the `e2e` tests use the released Sakana Code. In one, a running process still calls a removed tool, and the next process no longer offers it. In the other, a process reads the manifests before a removal and the components after it. It skips the removed server and offers the others.
+**Step 3 so far.** `list` and `remove` are done. `sync` remains. The tests stop `remove` after each change, run two commands at the same time, and cut a manifest at every byte. They cover damaged and foreign folders, links at every level, and 200 tools. Two of the `e2e` tests cover a removal with the released Sakana Code. In one, a running process still calls a removed tool, and the next process no longer offers it. In the other, a process reads the manifests before a removal and the components after it. It skips the removed server and offers the others.
 
 | Planned step | Completion criteria |
 |---|---|
