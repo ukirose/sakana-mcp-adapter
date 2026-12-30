@@ -1,0 +1,38 @@
+name: Bug report
+description: Report a problem with a server, an unclear message, or another bug.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remove tokens and private text from the output before you paste it.
+
+        Report vulnerabilities privately through the [Security tab](https://github.com/ukirose/sakana-mcp-adapter/security/advisories/new).
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe what you expected and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: command-and-output
+    attributes:
+      label: Command and output
+      description: Paste the command you ran and its output.
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: server-url
+    attributes:
+      label: Server URL
+      description: Include the URL only if it's public.
+    validations:
+      required: false
+  - type: textarea
+    id: versions-and-os
+    attributes:
+      label: Versions and operating system
+      description: Include the output of `sakana-mcp --version` and `sakana --version`, along with your operating system.
+    validations:
+      required: true
