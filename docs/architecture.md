@@ -87,9 +87,9 @@ crates/mcp/       the protocol. Knows nothing of Sakana Code, WASI or TOML
   endpoint.rs     a checked address
   wire.rs         JSON-RPC and the MCP types that are used
   sse.rs          event stream reader
-  discover.rs     complete tool list for the current revision, used by cli
+  discover.rs     complete tool list and how to call the server, used by cli
   call.rs         one tools/call and its report, used by module
-  older.rs        planned for step 2: initialize, initialized, ping, DELETE
+  older.rs        handshake of an older revision, answer to ping, DELETE
 crates/module/    the Wasm component, the same bytes for every server
   lib.rs          invoke and the bindings to Sakana Code
   settings.rs     [parameters] and arguments, checked before a call
@@ -110,14 +110,14 @@ crates/cli/tests/ command, component imports, mock MCP server and model API
 
 | State | Sole owner |
 |---|---|
-| Server address, timeout, selected tools, and their definitions | The server's `manifest.toml` |
+| Server address, `Link`, timeout, selected tools, and their definitions | The server's `manifest.toml` |
 | Whether the module is on or off | Sakana Code |
 | Deadline and progress of a call | The individual call |
-| Negotiated revision and session with an older server, planned for step 2 | The individual call |
+| Agreed revision and session with an older server | The individual call |
 
 `mcp` needs `serde` and `serde_json`. `module` also needs `wit-bindgen` for WASI. `cli` also needs `ureq`, `rustls`, and `toml`.
 
-The following excerpts show the step 1 interfaces. Function bodies and attributes are omitted.
+The following excerpts show the interfaces. Function bodies and attributes are omitted.
 
 ```rust
 // crates/mcp
@@ -125,12 +125,13 @@ pub trait Http {
     type Body: Read;
     fn send(&self, request: &Request<'_>) -> Result<Reply<Self::Body>, Broken>;
 }
-pub enum Error { Older, Failed(String) }
-pub fn discover(http: &impl Http, at: &Endpoint) -> Result<Vec<Tool>, Error>;
-pub fn call(http: &impl Http, at: &Endpoint, tool: &str,
+pub enum Link { Current, Older { end_session: bool } }
+pub struct Found { pub revision: &'static str, pub link: Link, pub tools: Vec<Tool> }
+pub fn discover(http: &impl Http, at: &Endpoint) -> Result<Found, String>;
+pub fn call(http: &impl Http, at: &Endpoint, link: Link, tool: &str,
             arguments: &Map<String, Value>) -> Report;
 pub enum Report {
-    NotSent(String),
+    NotSent { reason: String, message: Option<String> },
     Unknown { reason: String, message: Option<String> },
     Refused { reason: String, message: Option<String> },
     NeedsInput,
@@ -173,13 +174,13 @@ pub struct Add {
 }
 impl Add {
     pub fn new(root: &Path, name: &str, url: &str, timeout_s: u16) -> Result<Self>;
-    pub fn install(&self, tools: Vec<Tool>, mut input: impl BufRead,
+    pub fn install(&self, found: Found, mut input: impl BufRead,
                    mut out: impl Write) -> Result<()>;
-    fn manifest(&self, picked: &[Approved], source: &str) -> Result<String>;
+    fn manifest(&self, picked: &[Approved], link: Link, source: &str) -> Result<String>;
 }
 ```
 
-Step 2 will add `Link` with variants `Current` and `Older { end_session: bool }`. `discover` will return `Found { link, tools }` on success, and `call` will take a `Link`. Step 3 will add `Server` to read and write installed modules for `sync`, `list`, and `remove`.
+`Link` says how the module calls the server. `add` learns it from `discover` and saves it in the manifest. `Found.revision` is only for the screen. Step 3 will add `Server` to read and write installed modules for `sync`, `list`, and `remove`.
 
 `define` parses each schema into `Field` and `Kind` and generates the definition for Sakana Code from that representation. The parser rejects values such as negative lengths and `enum` values of the wrong type. `Field.nullable` records whether the type allows null.
 
@@ -237,6 +238,15 @@ type = "string"
 ```
 
 `arguments` records the approved parameter names at every level. For a list of objects named `operations` with fields `cmd` and `args`, the table under `arguments.operations` contains `cmd = true` and `args = true`. A value of `true` means the parameter has no field names of its own.
+
+`speaks` holds the `Link`. It is `"current"` for a server that uses the current revision. For an older server, a table takes its place.
+
+```toml
+[parameters.speaks.older]
+end_session = true
+```
+
+`end_session` records whether the server accepted `DELETE` when `add` ended its own session. The manifest does not name the agreed revision, because the module agrees on it again for each call.
 
 **Names.** The exposed name follows the `mcp__SERVER__TOOL` convention used by Claude Code and Codex. `add` replaces characters outside `a-z`, `A-Z`, `0-9`, `_`, and `-` with `_`. If it changes a character or the name exceeds 64 characters, it keeps at most 57 characters and appends `_` and 6 hexadecimal digits from a hash of the original full name.
 
@@ -364,7 +374,7 @@ OpenAI documents that the same API makes a definition without `strict` strict wh
 
 ## 9. Talking to a server
 
-**`discover` in step 1.** Discovery sends `tools/list` for revision 2026-07-28. It returns a complete `Vec<Tool>` or an error. It never returns a partial list. The first matching row determines how it handles each response.
+**`discover`.** Discovery sends `tools/list` for revision 2026-07-28. If the answer fits an older server, discovery starts again with the older handshake. It returns the revision, the `Link`, and a complete `Vec<Tool>`, or it returns an error. It never returns a partial list. The first matching row determines how it handles each response.
 
 | Response | Action |
 |---|---|
@@ -373,31 +383,37 @@ OpenAI documents that the same API makes a definition without `strict` strict wh
 | 404 or 405 | Show the status and say "Check the MCP server address." |
 | 429 | Stop and suggest trying again later. |
 | JSON-RPC error with HTTP 5xx, or error -32603 with HTTP 200 or 400 | Show the error code and the server's message. |
-| Error -32022 on the first page with HTTP 200 or 400 | Return `Error::Older` if `data.supported` is a list of strings that includes 2025-11-25, 2025-06-18, or 2025-03-26. Otherwise report that the server offers no supported revision. |
-| Other JSON-RPC error with HTTP 200 or 400 | Show the code and message. Only on the first page, mention that the server may use an older revision. |
+| Error -32022 on the first page with HTTP 200 or 400 | Start the older handshake if `data.supported` is a list of strings that includes 2025-11-25, 2025-06-18, or 2025-03-26. Otherwise report that the server offers no supported revision. |
+| Error -32020 or -32021 with HTTP 200 or 400 | Show the code and message. Only servers that know the current revision send these codes. |
+| Other JSON-RPC error with HTTP 200 or 400 | Start the older handshake on the first page. On a later page, show the code and message. |
+| HTTP 400 without a JSON-RPC error | Start the older handshake on the first page. On a later page, stop and report the failure. |
 | Other HTTP status except 200, or an invalid response | Stop and report the failure. |
-| HTTP 200 with a valid tool list but no `resultType` | Return `Error::Older` on the first page. On a later page, report an incomplete list. |
+| HTTP 200 with a valid tool list but no `resultType` | Start the older handshake on the first page. On a later page, report an incomplete list. |
 | HTTP 200 with a valid tool list and `resultType: complete` | Read the remaining pages and return the complete list. |
 | Any other `resultType` | Report an incomplete list. |
 
-`Error::Older` stops `add` with the message "sakana-mcp doesn't yet support servers that use older versions of MCP." A JSON-RPC error such as -32000 can suggest an older revision without establishing which revisions the server supports.
+An error only suggests an older server. The answer to `initialize` decides. If the handshake fails, `add` shows the first error and the reason for the failed handshake.
 
-**Pages.** Pass `nextCursor` to the next request unchanged, even when empty. Stop when the response omits `nextCursor`. A present cursor must be a string. The limits across all pages are 20 pages, 500 tools, and a response budget of 4 MiB.
+**Pages.** Pass `nextCursor` to the next request unchanged, even when empty. Stop when the response omits `nextCursor`. A present cursor must be a string. The limits across all pages are 20 pages, 500 tools, and a response budget of 4 MiB. With an older server, the budget also covers the first answer and the answer to `initialize`.
 
-`crates/cli/src/http.rs` sets one deadline for all pages and all body reads. On timeout, the program reports "Listing tools took longer than 60 seconds." An incomplete list or a duplicate tool name fails discovery. The program writes nothing in either case.
+`crates/cli/src/http.rs` sets one deadline for all requests and all body reads. On timeout, the program reports "Listing tools took longer than 60 seconds." An incomplete list or a duplicate tool name fails discovery. The program writes nothing in either case.
 
-**Discovery for older servers, planned for step 2.** When discovery identifies an older server, it will continue with the following requests.
+**Discovery for older servers.** The table applies to the older tool list too, except for the rows that start the handshake. An older list has no `resultType`, so discovery ignores that field.
 
-| Request | Required response | Planned action |
+| Request | Required response | Action |
 |---|---|---|
-| `initialize` with 2025-11-25 | 2025-11-25, 2025-06-18, or 2025-03-26, with `tools` | Continue. Otherwise stop without guessing a revision or reusing the first tool list. |
+| `initialize` with 2025-11-25 | HTTP 200 with 2025-11-25, 2025-06-18, or 2025-03-26, with `tools`, and without an invalid session ID | Continue. Otherwise stop without guessing a revision or reusing the first tool list. |
 | `notifications/initialized` | Any 2xx | Ignore the body. |
-| `tools/list` | Complete list | Return the tools with `Link::Older` once session cleanup is complete. |
-| `DELETE` if the server supplies a session ID | 2xx or 405 | For 2xx, set `end_session = true`. For 405, set it to false. |
+| `tools/list` | Complete list | Return the tools with `Link::Older` after the request to end the session. |
+| `DELETE` if the server supplies a session ID | None | For 2xx, set `end_session = true`. For 405, any other answer, or no answer, set it to false. |
 
-**`call` in step 1.** The module sends one `tools/call` POST for the current revision. No failure causes a retry.
+A session ID has 1 to 4,096 visible ASCII characters. An empty one counts as no session ID. Any other session ID is invalid.
 
-**Calls to older servers, planned for step 2.** The module will send `initialize`, `notifications/initialized`, and `tools/call`. It will take the negotiated revision, `tools` capability, and session ID from this handshake. It will send `DELETE` if the handshake supplies a session ID and `end_session` is set. A failed `DELETE` will leave the report unchanged. A failed handshake before `tools/call` will produce `NotSent`.
+**`call`.** The module sends one `tools/call` POST. No failure causes a retry.
+
+With an older server, the module sends `initialize`, `notifications/initialized`, and `tools/call`. It takes the agreed revision, the `tools` capability, and the session ID from this handshake. It sends `DELETE` if the handshake supplies a session ID and `end_session` is set. A failed `DELETE` leaves the report unchanged. A failed handshake produces `NotSent`.
+
+If the session ends between the handshake and `tools/call`, the server answers 404. The report is `Refused`. The module does not start a new session.
 
 | What happened | Report |
 |---|---|
@@ -407,8 +423,8 @@ OpenAI documents that the same API makes a definition without `strict` strict wh
 | HTTP 4xx except 408 | `Refused` with the status and any available explanation. A 401 requires login. A 403 means access is denied and login may be required. For 429, suggest trying again later. |
 | HTTP below 400 with JSON-RPC error -32700, -32600, -32601, -32602, -32020, -32021, or -32022 | `Refused` |
 | Any remaining JSON-RPC error, including all errors with HTTP 5xx | `Unknown` |
-| Redirect without an error, 5xx, expired deadline after handoff, lost connection, empty 202, excess data, invalid JSON, or missing or unknown `resultType` | `Unknown` |
-| HTTP 200 with `input_required` | `NeedsInput`. The server requests more input, and the module cannot provide an interactive reply. |
+| Redirect without an error, 5xx, expired deadline after handoff, lost connection, empty 202, excess data, invalid JSON, or missing or unknown `resultType` from a current server | `Unknown` |
+| HTTP 200 with `input_required` from a current server | `NeedsInput`. The server requests more input, and the module cannot provide an interactive reply. |
 | HTTP 200 with a valid complete result | `Done` with the tool's `isError` flag, which defaults to false. |
 
 **Reading a response.** Read an event stream if the content type identifies one. Otherwise read JSON. If parsing fails, replace unpaired UTF-16 surrogate escapes with U+FFFD and parse once more. Preserve valid pairs and escaped backslashes.
@@ -417,15 +433,15 @@ Require JSON-RPC 2.0, exactly one of `result` and `error`, and no `method`. Matc
 
 Skip unrelated events, including non-JSON data. Stop at the first matching response, even if the reader has buffered more bytes. To detect excess data, the reader can read one byte beyond the remaining budget. It rejects an oversized JSON body. For an event stream, a matching response takes precedence over the excess-byte check. Without a match, report the byte limit if exceeded. Otherwise, at the end of the stream, report "no matching JSON-RPC response".
 
-Step 2 will add a separate POST to reply to a `ping` request in the older protocol, within the same deadline. The current reader skips unrelated `ping` events.
+With an older server, the reader answers each `ping` request that comes before the response. The answer is a separate POST within the same deadline. It contains only the ID that the server sent. Its outcome does not matter. The reader skips all other requests from the server, because the adapter offers no client capabilities. The current revision has no `ping`, so the reader skips it there.
 
-For calls, show the server's JSON-RPC error message separately from the module's assessment, including for HTTP 4xx responses. For both listing and calling, `line` treats control characters as spaces and removes other invisible characters. It trims both ends and replaces each sequence of whitespace with one space. If the cleaned text exceeds 2,000 characters, it appends ` (truncated)` to the truncated text.
+For calls, show the server's JSON-RPC error message separately from the module's assessment, including for HTTP 4xx responses and a failed handshake. For both listing and calling, `line` treats control characters as spaces and removes other invisible characters. It trims both ends and replaces each sequence of whitespace with one space. If the cleaned text exceeds 2,000 characters, it appends ` (truncated)` to the truncated text.
 
 **Requests.** Every POST includes `Content-Type: application/json`, `Accept` for both JSON and event streams, `Accept-Encoding: identity`, exactly one `Content-Length`, and the client's name and version. The HTTP transport sets `Host`.
 
 The current revision uses `MCP-Protocol-Version`, `Mcp-Method`, and `_meta`. Only `tools/call` includes `Mcp-Name`. Its value is the tool's original name on the server. `add` excludes empty tool names and names that contain spaces or characters outside printable ASCII.
 
-For older servers, step 2 will add the agreed revision and session ID to requests after the handshake.
+For older servers, `initialize` names the revision only in its body. A server that checks `MCP-Protocol-Version` could otherwise refuse the request before it offers another revision. Every later request, including the answer to `ping` and `DELETE`, includes the agreed revision in `MCP-Protocol-Version` and the session ID in `Mcp-Session-Id`. If a `ping` comes before the agreement, its answer has only the session ID. `initialize` has ID 1. The IDs in a session never repeat.
 
 `add` uses `ureq` with proxies, redirects, and decompression disabled. It processes HTTP error responses as responses. `add` trusts only Mozilla root certificates. Sakana Code also trusts system roots. As a result, `add` can fail when a server uses a private root installed only on the system.
 
@@ -434,10 +450,10 @@ The adapter does not support stream resumption, `notifications/cancelled`, or `i
 ## 10. One call
 
 1. Parse the settings and find the tool. Check `format`, `written_by`, `speaks`, the timeout, and the destination. Limit the complete argument string, including the host's `_ctx`, to 2 MiB. Parse it as a JSON object and remove `_ctx`. At every level, reject any parameter name absent from `arguments`. Reject an object wherever the approved definition allows none. Perform these checks before opening the HTTP transport.
-2. Set one deadline for the call. The remaining time also bounds the wait after an interrupt (H11). For that reason, the default is 30 s. The timeout message names the option that changes it. In step 2, the same deadline will cover the older MCP handshake and `DELETE`.
-3. Build the request and reject an encoded body larger than 1 MiB. Check the remaining time and ask the host how many bytes it can accept. Write the entire body in one nonblocking write. Close the body and hand the request to the host. Wait for the response and the deadline together. Check the clock on every iteration. Release resources in reverse order of acquisition. Give the host half the remaining time to connect. Other host timeouts could expire before the module's deadline and change the reason the model receives.
-4. Read the response with a budget of 1 MiB and the extra byte described in section 9. An empty read from the host means "nothing yet". Wait again. Only `Closed` marks the end.
-5. Convert the report to text and an exit code. Return 0 only for `Done` without `isError`. Set `used` to `[]` for `NotSent` and to `["network"]` for every other report.
+2. Set one deadline for the call. The remaining time also bounds the wait after an interrupt (H11). For that reason, the default is 30 s. The timeout message names the option that changes it. With an older server, the same deadline covers the handshake, the answers to `ping`, and `DELETE`.
+3. Build the request and reject an encoded body larger than 1 MiB. With an older server, do this before the handshake. For each request, check the remaining time and ask the host how many bytes it can accept. Write the entire body in one nonblocking write. Close the body and hand the request to the host. Wait for the response and the deadline together. Check the clock on every iteration. Release resources in reverse order of acquisition. Give the host half the remaining time to connect. Other host timeouts could expire before the module's deadline and change the reason the model receives.
+4. Read the response with a budget of 1 MiB and the extra byte described in section 9. The answer to `initialize` has a separate budget of the same size. An empty read from the host means "nothing yet". Wait again. Only `Closed` marks the end.
+5. Convert the report to text and an exit code. Return 0 only for `Done` without `isError`. Set `used` to `[]` for `NotSent` and to `["network"]` for every other report. With an older server, `NotSent` also gets `["network"]`, because the handshake uses the network.
 
 **Run.** Each case runs three times with one POST and a deadline of 2 s. The connection timeout ends a connection attempt after 1.0 s. A call ends after 2.01 to 2.02 s if the server stalls during TLS, sends no response, or sends only headers. The same timing applies if the server sends one byte every 100 ms or never reads a body of 1 MiB. An event stream that stays open after the matching response takes 0.01 s.
 
@@ -461,7 +477,7 @@ The text blocks follow the first line. For other content, the module reports the
 
 The entire output, including the first line, is limited to 36,000 bytes. Truncation occurs at a UTF-8 character boundary. In the first example, the header and its newline take 110 bytes. An ASCII body therefore has room for 35,890 bytes.
 
-After an interrupt, the host may discard the result. A request already sent cannot be canceled. With the older handshake planned for step 2, the server could receive `tools/call` after the interrupt. The documentation tells the user to check the server before repeating a call that writes data.
+After an interrupt, the host may discard the result. A request already sent cannot be canceled. With an older server, `tools/call` can leave the module after the interrupt, because the handshake comes first. The documentation tells the user to check the server before repeating a call that writes data.
 
 The host prefixes each log entry with the module ID. The module records only the method, HTTP status, number of response bytes read, and elapsed milliseconds.
 
