@@ -106,7 +106,7 @@ Starting a new chat isn't enough.
 Until you restart, the agent may still use the removed tools.
 ```
 
-`remove` deletes only the manifest and the Wasm files of `sakana-mcp`. If the folder is a symbolic link or contains anything else, or if its manifest can't be read, `remove` leaves it unchanged and prints the path. You can then move the folder out of `wasm_tools` yourself and restart Sakana Code.
+`remove` deletes the server's whole folder, including any files you put there. If the folder is a symbolic link, if another program wrote it, or if its manifest can't be read, `remove` leaves it unchanged and prints the path. You can then move the folder out of `wasm_tools` yourself and restart Sakana Code.
 
 If a server changes a tool description later, the model still sees the text you approved. To get the new descriptions, remove the server and add it again.
 

@@ -22,8 +22,8 @@ pub(crate) struct Folder {
     pub tools: Vec<Definition>,
     /// The server that sakana-mcp installed here, or why there is none.
     pub server: Result<Server>,
-    /// The files that `remove` deletes, or why it leaves the folder unchanged.
-    pub files: Result<Vec<String>>,
+    /// Why `remove` leaves the folder unchanged, if it does.
+    pub refusal: Option<String>,
 }
 
 /// A server that sakana-mcp installed.
@@ -51,15 +51,13 @@ impl Folder {
             .as_ref()
             .map_err(String::clone)
             .and_then(|manifest| check_origin(manifest).map(|()| manifest));
-        let files = check_folder(&path)
-            .and(ours.clone())
-            .and_then(|_| owned_files(&path));
+        let refusal = check_folder(&path).and(ours.clone()).err();
         let server = ours.and_then(|manifest| Server::read(&path, manifest));
         Self {
             path,
             tools,
             server,
-            files,
+            refusal,
         }
     }
 }
@@ -145,38 +143,6 @@ fn check_folder(path: &Path) -> Result<()> {
         // Whoever reads the folder next reports any other problem.
         _ => Ok(()),
     }
-}
-
-/// List the files of a folder, if all of them have names that sakana-mcp uses.
-pub(crate) fn owned_files(folder: &Path) -> Result<Vec<String>> {
-    check_folder(folder)?;
-    let problem = |e: io::Error| format!("The folder can't be read. {e}.");
-    let entries = fs::read_dir(folder).and_then(Iterator::collect::<io::Result<Vec<_>>>);
-    let mut entries = entries.map_err(problem)?;
-    entries.sort_by_key(fs::DirEntry::file_name);
-    let mut files = Vec::new();
-    for entry in entries {
-        let kind = entry.file_type().map_err(problem)?;
-        let name = entry.file_name();
-        match name.to_str() {
-            Some(name) if kind.is_file() && (name == MANIFEST || is_wasm_name(name)) => {
-                files.push(name.into());
-            }
-            _ => {
-                let kind = if kind.is_symlink() {
-                    "symbolic link"
-                } else if kind.is_dir() {
-                    "folder"
-                } else {
-                    "file"
-                };
-                return Err(mcp::line(&format!(
-                    "The folder contains the {kind} {name:?}, which sakana-mcp didn't write."
-                )));
-            }
-        }
-    }
-    Ok(files)
 }
 
 fn is_wasm_name(name: &str) -> bool {
@@ -703,7 +669,7 @@ All MCP definitions total 428 bytes.
                 reason.starts_with("The folder is damaged: "),
                 "{end}: {reason}"
             );
-            if Folder::read(home.folder("mcp-docs")).files.is_ok() {
+            if Folder::read(home.folder("mcp-docs")).refusal.is_none() {
                 assert!(end >= known, "{end}");
             }
         }
@@ -816,38 +782,57 @@ All MCP definitions total 428 bytes.
     }
 
     #[test]
-    fn unknown_files_are_named_and_never_deleted() {
-        for (name, what) in [
-            ("notes.txt", "the file \"notes.txt\""),
-            (".DS_Store", "the file \".DS_Store\""),
-            ("mcp_tool-0123456789AB.wasm", "the file \"mcp_tool-"),
-            ("mcp_tool-0123456789a.wasm", "the file \"mcp_tool-"),
-            ("a/b", "the folder \"a\""),
-            ("a\u{2800}\n\u{202e}b", "the file \"a\\n\\u{202e}b\", which"),
-            (
-                "mcp_tool-0123456789ab.wasm/b",
-                "the folder \"mcp_tool-0123456789ab.wasm\"",
-            ),
+    fn remove_deletes_the_whole_folder() {
+        for name in [
+            "notes.txt",
+            // Finder adds this file to every folder that it shows.
+            ".DS_Store",
+            "a\u{2800}\n\u{202e}b",
+            "a/b/c",
+            "mcp_tool-0123456789ab.wasm",
         ] {
             let home = Home::new();
             home.add("docs", json!([tool("lookup")]));
+            home.add("wiki", json!([tool("read")]));
+            let before = home.list();
             let path = home.folder("mcp-docs").join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(&path, "mine").unwrap();
-            let sentence = format!("The folder contains {what}");
-            let text = home.list();
             // Sakana Code still loads the server.
-            assert!(text.starts_with("docs (written by"), "{text}");
-            assert!(text.contains("  mcp__docs__lookup (144 bytes)\n"), "{text}");
-            assert!(unwrapped(&text).contains(&sentence), "{text}");
-            let folder = home.folder("mcp-docs").display().to_string();
-            assert!(text.contains(&folder), "{text}");
-            let error = home.refuse("docs");
-            assert!(
-                error.contains(&sentence) && error.contains(&folder),
-                "{error}"
-            );
+            assert_eq!(home.list(), before);
+            home.remove("docs").unwrap();
+            assert!(!home.folder("mcp-docs").exists(), "{name}");
+            assert!(!home.root().join(".sakana-mcp").exists(), "{name}");
+            assert!(home.list().starts_with("wiki (written by"));
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_deletes_links_in_the_folder_but_not_their_targets() {
+        use std::os::unix::fs::symlink;
+        let home = Home::new();
+        home.add("docs", json!([tool("lookup")]));
+        let before = home.list();
+        let outside = home.0.join("outside");
+        fs::create_dir(&outside).unwrap();
+        for path in [home.manifest(), home.wasm()] {
+            let target = outside.join(path.file_name().unwrap());
+            fs::rename(&path, &target).unwrap();
+            symlink(target, path).unwrap();
+        }
+        symlink(&outside, home.folder("mcp-docs/a")).unwrap();
+        assert_eq!(home.list(), before);
+        let kept = || {
+            let mut all = home.snapshot();
+            all.retain(|path, _| path.starts_with(&outside));
+            all
+        };
+        let targets = kept();
+        assert_eq!(targets.len(), 3);
+        home.remove("docs").unwrap();
+        assert!(!home.folder("mcp-docs").exists());
+        assert!(kept() == targets);
     }
 
     #[cfg(unix)]
@@ -860,20 +845,11 @@ All MCP definitions total 428 bytes.
             ("sakana-mcp.lock", "it is a symbolic link"),
             (".sakana-mcp", "it is a symbolic link"),
             ("wasm_tools/mcp-docs", "The folder is a symbolic link."),
-            (
-                "wasm_tools/mcp-docs/manifest.toml",
-                "The folder contains the symbolic link \"manifest.toml\"",
-            ),
-            (
-                "wasm_tools/mcp-docs/*.wasm",
-                "The folder contains the symbolic link \"mcp_tool-",
-            ),
         ] {
             let home = Home::new();
             home.add("docs", json!([tool("lookup")]));
             let path = match link {
                 "" => home.root(),
-                _ if link.ends_with("*.wasm") => home.wasm(),
                 _ => home.root().join(link),
             };
             let target = home.0.join("outside");
@@ -886,17 +862,14 @@ All MCP definitions total 428 bytes.
             let text = home.list();
             assert!(text.starts_with("docs (written by"), "{link}: {text}");
             assert!(text.contains("  mcp__docs__lookup (144 bytes)\n"), "{text}");
-            if link.contains("mcp-docs") {
-                assert!(unwrapped(&text).contains(reason), "{link}: {text}");
+            let named = path.display().to_string();
+            if link == "wasm_tools/mcp-docs" {
+                let problem = format!("\n  {reason}\n  {named}\n");
+                assert!(text.contains(&problem), "{text}");
             }
             let error = home.refuse("docs");
             assert!(error.contains(reason), "{link}: {error}");
-            let named = if link.contains("mcp-docs") {
-                home.folder("mcp-docs")
-            } else {
-                path
-            };
-            assert!(error.contains(&named.display().to_string()), "{error}");
+            assert!(error.contains(&named), "{error}");
         }
     }
 

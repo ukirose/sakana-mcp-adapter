@@ -60,10 +60,7 @@ fn describe(out: &mut String, folder: &Folder) {
         let name = mcp::line(&tool.name);
         wrap(out, "  ", &format!("{name} ({} bytes)", tool.bytes));
     }
-    let mut problems: Vec<_> = problem
-        .into_iter()
-        .chain(folder.files.as_ref().err())
-        .collect();
+    let mut problems: Vec<_> = problem.into_iter().chain(&folder.refusal).collect();
     problems.dedup();
     for problem in &problems {
         wrap(out, "  ", problem);
