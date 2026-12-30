@@ -19,7 +19,7 @@ pub struct Request<'a> {
     id: u32,
 }
 
-/// HTTP response before decoding the first matching JSON-RPC answer.
+/// The HTTP response before the first matching JSON-RPC response is decoded.
 pub struct Reply<B> {
     /// HTTP status.
     pub status: u16,
@@ -56,7 +56,7 @@ pub(crate) struct Fault {
     pub data: Value,
 }
 
-pub(crate) type Answer = Result<Value, Fault>;
+pub(crate) type Response = Result<Value, Fault>;
 
 #[derive(Serialize)]
 struct Message<'a> {
@@ -136,14 +136,14 @@ impl<'a> Request<'a> {
         })
     }
 
-    pub(crate) fn answer(&self, reply: Reply<impl Read>, left: &mut u64) -> io::Result<Answer> {
+    pub(crate) fn response(&self, reply: Reply<impl Read>, left: &mut u64) -> io::Result<Response> {
         let events = reply
             .content_type
             .split(';')
             .next()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream"));
         let mut reader = reply.body.take(*left + 1);
-        let answer = if events {
+        let response = if events {
             sse::first(&mut reader, |bytes| {
                 decode(bytes, self.id, false).ok().flatten()
             })?
@@ -157,17 +157,17 @@ impl<'a> Request<'a> {
             }
         };
         *left = reader.limit().saturating_sub(1);
-        if answer.is_none() && reader.limit() == 0 {
+        if response.is_none() && reader.limit() == 0 {
             return Err(io::Error::other("response exceeds the byte limit"));
         }
-        answer.ok_or_else(|| io::Error::other("no matching JSON-RPC answer"))
+        response.ok_or_else(|| io::Error::other("no matching JSON-RPC response"))
     }
 }
 
-fn decode(bytes: &[u8], id: u32, whole_body: bool) -> io::Result<Option<Answer>> {
+fn decode(bytes: &[u8], id: u32, whole_body: bool) -> io::Result<Option<Response>> {
     let value: Value = serde_json::from_slice(bytes)
         .or_else(|_| {
-            // JavaScript can truncate UTF-16 strings between the halves of a pair.
+            // Truncating a UTF-16 string in JavaScript can split a surrogate pair.
             let mut fixed = bytes.to_vec();
             let mut rest = fixed.as_mut_slice();
             while let Some(pos) = rest.iter().position(|&b| b == b'\\') {
@@ -214,7 +214,7 @@ fn decode(bytes: &[u8], id: u32, whole_body: bool) -> io::Result<Option<Answer>>
                     .map_err(|_| io::Error::other("invalid JSON-RPC error"))?;
                 return Ok(Some(Err(fault)));
             }
-            _ => return Err(io::Error::other("invalid JSON-RPC answer")),
+            _ => return Err(io::Error::other("invalid JSON-RPC response")),
         }
     }
     Ok(None)

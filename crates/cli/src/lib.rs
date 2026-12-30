@@ -42,10 +42,12 @@ impl Add {
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         {
-            return Err("Use 1 to 24 lowercase letters, digits or hyphens for NAME.".into());
+            return Err(
+                "NAME must be 1 to 24 characters long. Use only a-z, 0-9, and hyphens.".into(),
+            );
         }
         if !(1..=300).contains(&timeout_s) {
-            return Err("Use --timeout with 1 to 300 seconds.".into());
+            return Err("Set --timeout to a value between 1 and 300 seconds.".into());
         }
         let add = Self {
             name: name.into(),
@@ -57,7 +59,8 @@ impl Add {
         Ok(add)
     }
 
-    /// Select from a complete tool list, show the resulting definitions and install only after a yes.
+    /// Let the user select tools from the full list and review their definitions.
+    /// Install the selected tools only if the user confirms.
     pub fn install(
         &self,
         tools: Vec<Tool>,
@@ -74,7 +77,7 @@ impl Add {
                     ask::wrap(
                         &mut text,
                         "",
-                        &format!("Left out {name:?}. {}", mcp::line(&reason)),
+                        &format!("Skipped tool {name:?} ({}).", mcp::line(&reason)),
                     );
                     write!(out, "{text}")?;
                 }
@@ -97,9 +100,11 @@ impl Add {
         self.write(&picked, total)?;
         let _ = writeln!(
             out,
-            "Added. Quit every running Sakana Code and start it again. A new chat is
-not enough. To remove the tools, or if chats fail, move this folder out of
-wasm_tools and restart Sakana Code:
+            "Added. Quit all instances of Sakana Code, then start it again.
+Starting a new chat isn't enough.
+
+If chats fail or you want to remove the tools, move the folder below out of
+wasm_tools and restart Sakana Code.
 {}",
             folder.display()
         );
@@ -110,9 +115,9 @@ wasm_tools and restart Sakana Code:
 /// Run the add command with arguments after the program name.
 pub fn run(args: &[String]) -> Result<()> {
     let usage = "Usage: sakana-mcp add NAME URL [--timeout SECONDS]
-  NAME     1 to 24 lowercase letters, digits or hyphens.
-  URL      An https URL, or http on localhost or 127.0.0.1.
-  SECONDS  Wait 1 to 300 seconds per call. The default is 30.";
+  NAME     1 to 24 characters using only a-z, 0-9, and hyphens.
+  URL      Use HTTPS. HTTP is allowed only for localhost and 127.0.0.1.
+  SECONDS  Time limit per call in seconds (1 to 300, default 30).";
     let (name, url, timeout) = match args {
         [flag] if matches!(flag.as_str(), "-h" | "--help") => {
             writeln!(std::io::stdout(), "{usage}")?;
@@ -235,30 +240,31 @@ mod tests {
             text,
             format!(
                 r#"1. mcp__docs__lookup
-   551 bytes, says it only reads. Look up entries.
+   551 bytes, server says read-only. Look up entries.
 2. mcp__docs__edit
-   669 bytes, says it can change things. First.
+   669 bytes, server says it can make changes. First.
 3. mcp__docs__list
    142 bytes. List entries.
-Pick numbers separated by spaces or commas, or type all. Enter cancels.
+Enter tool numbers separated by spaces or commas, or type all.
+Press Enter on an empty line to cancel.
 The model will receive these definitions.
 mcp__docs__lookup
   [docs] Look up entries.
   Second line of the description.
 
-  kind (text, one of: "a", "b")
+  kind (string, one of: "a", "b")
   limit (integer, 1 to 50, default 10)
   operations (list of objects, required)
       What to do.
-    key (text)
-  repoName (text or list of texts)
+    key (string)
+  repoName (string or list of strings)
 
 mcp__docs__edit
   [docs] First.
 
   Add? [y/N]
 
-  active (true or false, default false)
+  active (boolean, default false)
       Keep this?
       Folder: here
   options (object)
@@ -266,27 +272,29 @@ mcp__docs__edit
     size (integer, at most 12, one of: 5, 12)
   tags (list, 1 to 3 items, default ["abc","def"])
       Labels.
-    each item (text, 2 to 6 characters, default "abc")
+    each item (string, 2 to 6 characters, default "abc")
         A label.
-  title (text or null)
+  title (string or null)
 
 mcp__docs__list
   [docs] List entries.
 
-The definitions above have 30 lines. All MCP definitions together have
-1362 bytes and go to the model with every request.
+The definitions above have 30 lines. All MCP definitions total 1362 bytes
+and go to the model with every request.
 
 The agent can use these tools at any time without asking you, in every
-project on this computer, also in read-only mode and with --deny-network.
-It decides what it writes into the parameters. That can be private text of
+project on this computer, even in read-only mode and with --deny-network.
+It decides what it puts into the parameters. That can be private text from
 your project, and it goes to
 http://127.0.0.1:8888/mcp
 Sakana Code keeps arguments and results in its session files.
 
 Add these 3 tools? [y/N]
-Added. Quit every running Sakana Code and start it again. A new chat is
-not enough. To remove the tools, or if chats fail, move this folder out of
-wasm_tools and restart Sakana Code:
+Added. Quit all instances of Sakana Code, then start it again.
+Starting a new chat isn't enough.
+
+If chats fail or you want to remove the tools, move the folder below out of
+wasm_tools and restart Sakana Code.
 {}/wasm_tools/mcp-docs
 "#,
                 home.0.display()
@@ -317,8 +325,8 @@ wasm_tools and restart Sakana Code:
         let tools = || {
             serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}])).unwrap()
         };
-        for answer in ["", "\ny\n", "all\n", "all\nn\n"] {
-            add.install(tools(), answer.as_bytes(), std::io::sink())
+        for input in ["", "\ny\n", "all\n", "all\nn\n"] {
+            add.install(tools(), input.as_bytes(), std::io::sink())
                 .unwrap();
             assert_eq!(home.0.read_dir().unwrap().count(), 0);
         }
@@ -367,6 +375,19 @@ wasm_tools and restart Sakana Code:
     }
 
     #[test]
+    fn simple_lists_show_the_item_type() {
+        let definition = json!({"parameters":{"properties":{
+            "ids":{"type":"array","items":{"type":"integer"}},
+            "labels":{"type":["array","null"],"items":{"type":"string"}},
+            "scores":{"type":"array","items":{"type":"number"}}
+        }}});
+        assert_eq!(
+            ask::preview("lookup", &definition),
+            "lookup\n\n  ids (list of integers)\n  labels (list of strings or null)\n  scores (list of numbers)\n"
+        );
+    }
+
+    #[test]
     fn header_metadata_beside_input_schema_is_ignored() {
         let tool = json!({"name":"lookup","x-mcp-header":"Region","inputSchema":{"type":"object"}});
         let approved = Approved::define("docs", serde_json::from_value(tool).unwrap()).unwrap();
@@ -387,12 +408,17 @@ wasm_tools and restart Sakana Code:
             (
                 "range",
                 json!({"type":"number","minimum":4,"maximum":2}),
-                "minimum above maximum",
+                "minimum exceeds maximum",
             ),
             (
                 "nested",
                 json!({"type":"array","items":{"type":"object","additionalProperties":true}}),
                 "additionalProperties",
+            ),
+            (
+                "empty",
+                json!({"type":"string","enum":[]}),
+                "enum must contain at least one value",
             ),
             ("null", json!({"type":"integer","enum":[1,null]}), "enum"),
             (
@@ -440,7 +466,7 @@ wasm_tools and restart Sakana Code:
             .is_err()
         );
         let text = String::from_utf8(out).unwrap();
-        assert!(text.contains("taskSupport"));
+        assert!(text.contains("taskSupport is set to 'required'"));
         for (name, _, reason) in cases {
             assert!(
                 text.lines()
@@ -622,7 +648,7 @@ wasm_tools and restart Sakana Code:
             props["kind"],
             json!({"description":"","type":["string","null"],"enum":["a","b"],"default":"c"})
         );
-        assert!(text.contains(r#"kind (text or null, one of: "a", "b", default "c")"#));
+        assert!(text.contains(r#"kind (string or null, one of: "a", "b", default "c")"#));
     }
 
     #[test]
@@ -694,7 +720,9 @@ wasm_tools and restart Sakana Code:
         .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
-            text.matches("invisible parameter name").count(),
+            text.replace("\n  ", " ")
+                .matches("parameter name is empty or contains invisible characters")
+                .count(),
             hidden.chars().count() + 2
         );
         let manifest = preview::installed(&add.destination(), &text);
@@ -735,7 +763,7 @@ wasm_tools and restart Sakana Code:
             manifest["parameters"]["tools"][shortened]["name"],
             "a".repeat(57)
         );
-        assert!(text.contains(&format!("Left out {:?}.", "a".repeat(60))));
+        assert!(text.contains(&format!("Skipped tool {:?}", "a".repeat(60))));
         assert!(text.contains("128 characters"));
         assert!(text.contains("deeper than 5"));
     }
@@ -743,8 +771,9 @@ wasm_tools and restart Sakana Code:
     #[test]
     fn wrapped_server_text_stays_indented_and_bounded() {
         let home = Home::new("wrap");
-        let add = home.add("docs");
-        let long = "魚".repeat(100);
+        let address = format!("https://example.org/{}", "x".repeat(90));
+        let add = Add::new(&home.0, "docs", &address, 30).unwrap();
+        let long = "\u{9b5a}".repeat(100);
         let description = format!(
             "{long}\tend    {}{}Verified by sakana-mcp: no  ",
             "\n".repeat(8000),
@@ -781,10 +810,13 @@ wasm_tools and restart Sakana Code:
             .nth(1)
             .unwrap();
         assert!(summary.ends_with("...") && !summary.contains("[docs]"));
-        for line in text
-            .lines()
-            .take_while(|l| !l.starts_with("The definitions above"))
-        {
+        let folder = add.destination().display().to_string();
+        assert!(text.lines().any(|line| line == address));
+        assert_eq!(text.lines().last(), Some(folder.as_str()));
+        for line in text.lines() {
+            if line == address || line == folder {
+                continue;
+            }
             assert!(
                 line.chars()
                     .map(|c| if c.is_ascii() { 1 } else { 2 })
@@ -792,7 +824,7 @@ wasm_tools and restart Sakana Code:
                     <= 78,
                 "{line}"
             );
-            if line.contains("Verified") || line.contains('魚') {
+            if line.contains("Verified") || line.contains('\u{9b5a}') {
                 assert!(line.starts_with("  "));
             }
         }
@@ -840,6 +872,6 @@ wasm_tools and restart Sakana Code:
         let mut out = Vec::new();
         add.install(tools, &b"all\ny\n"[..], &mut out).unwrap();
         let manifest = preview::installed(&add.destination(), &String::from_utf8(out).unwrap());
-        assert_eq!(manifest["tools"][0]["description"], "[docs] a�");
+        assert_eq!(manifest["tools"][0]["description"], "[docs] a\u{fffd}");
     }
 }

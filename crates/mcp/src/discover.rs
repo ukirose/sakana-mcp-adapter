@@ -6,7 +6,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{collections::BTreeSet, fmt, io};
 
-/// An advertised tool. Schema and optional metadata are checked per tool by the consumer.
+/// A tool listed by the server. The caller checks each tool's input schema
+/// and optional metadata.
 #[derive(Debug, Deserialize)]
 pub struct Tool {
     /// Server-side name.
@@ -24,14 +25,16 @@ pub struct Tool {
 pub enum Error {
     /// A legacy handshake would be needed.
     Older,
-    /// A transport, protocol or resource limit stopped discovery.
+    /// Discovery failed because of a transport error, a protocol error, or a resource limit.
     Failed(String),
 }
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Older => f.write_str("This version does not support older MCP servers yet."),
+            Self::Older => f.write_str(
+                "sakana-mcp doesn't yet support servers that use older versions of MCP.",
+            ),
             Self::Failed(reason) => f.write_str(reason),
         }
     }
@@ -48,17 +51,17 @@ fn refusal(status: u16, fault: Fault, first_page: bool) -> Error {
             {
                 Error::Older
             } else {
-                Error::Failed("No supported MCP revision was offered.".into())
+                Error::Failed("The server didn't offer a supported version of MCP.".into())
             }
         }
         code => {
             let mut reason = format!(
-                "The server answered with error {code}: {}",
+                "The server returned error {code} ({})",
                 crate::line(&fault.message)
             );
             if first_page && code != -32603 && status < 500 {
                 reason.push_str(
-                    ". It may be an older MCP server, which this version does not support yet.",
+                    ". The server may use an older version of MCP that sakana-mcp doesn't support yet.",
                 );
             }
             Error::Failed(reason)
@@ -66,7 +69,7 @@ fn refusal(status: u16, fault: Fault, first_page: bool) -> Error {
     }
 }
 
-/// Fetch a complete list. The transport owns the deadline for all pages.
+/// Fetch the complete tool list. The transport enforces one deadline for all pages.
 pub fn discover(http: &impl Http, at: &Endpoint) -> Result<Vec<Tool>, Error> {
     let mut left = 4 << 20;
     let mut tools = Vec::new();
@@ -87,7 +90,7 @@ pub fn discover(http: &impl Http, at: &Endpoint) -> Result<Vec<Tool>, Error> {
         let status = reply.status;
         let failure = |reason: &str| {
             Error::Failed(
-                format!("Listing tools returned HTTP {status}. {reason}")
+                format!("The server returned HTTP {status} for the tool list request. {reason}")
                     .trim_end()
                     .into(),
             )
@@ -100,42 +103,46 @@ pub fn discover(http: &impl Http, at: &Endpoint) -> Result<Vec<Tool>, Error> {
                     return Err(failure(""));
                 }
                 return Err(Error::Failed(format!(
-                    "The server answered HTTP {status} and points to {address}. Run add with that address if you trust it."
+                    "The server returned an HTTP {status} redirect to {address}. Run add again with the new address only if you trust it."
                 )));
             }
-            404 | 405 => return Err(failure("Check the address.")),
-            429 => return Err(failure("Too many requests, try again later.")),
+            404 | 405 => return Err(failure("Check the MCP server address.")),
+            429 => return Err(failure("Too many requests. Try again later.")),
             401 => {
                 return Err(failure(
-                    "This server needs a login, which this version does not support.",
+                    "This server requires login, which this version of sakana-mcp doesn't support.",
                 ));
             }
             403 => {
                 return Err(failure(
-                    "Access denied. It may need a login, which this version does not support.",
+                    "Access denied. The server may require login, which this version of sakana-mcp doesn't support.",
                 ));
             }
             _ => return Err(failure("")),
         }
-        let mut result = match request.answer(reply, &mut left) {
+        let mut result = match request.response(reply, &mut left) {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {
                 return Err(Error::Failed(e.to_string()));
             }
             Ok(Err(fault)) => return Err(refusal(status, fault, page == 1)),
             _ if status != 200 => return Err(failure("")),
-            Err(e) => return Err(failure(&e.to_string())),
+            Err(e) => return Err(failure(&format!("Cannot read the response ({e})."))),
             Ok(Ok(value)) => value,
         };
         let list = result
             .get_mut("tools")
             .filter(|v| v.is_array())
-            .ok_or_else(|| Error::Failed("Missing tools list.".into()))?;
+            .ok_or_else(|| Error::Failed("The server didn't return a list of tools.".into()))?;
         let items: Vec<Tool> = serde_json::from_value(list.take())
-            .map_err(|_| Error::Failed("Invalid tools list.".into()))?;
+            .map_err(|_| Error::Failed("The server returned an invalid tool list.".into()))?;
         match result.get("resultType") {
             None if page == 1 => return Err(Error::Older),
             Some(v) if v == "complete" => (),
-            _ => return Err(Error::Failed("Incomplete tools list.".into())),
+            _ => {
+                return Err(Error::Failed(
+                    "The server returned an incomplete tool list.".into(),
+                ));
+            }
         }
         if tools.len() + items.len() > 500 {
             return Err(Error::Failed(
@@ -145,7 +152,7 @@ pub fn discover(http: &impl Http, at: &Endpoint) -> Result<Vec<Tool>, Error> {
         for tool in items {
             if !names.insert(tool.name.clone()) {
                 return Err(Error::Failed(format!(
-                    "Duplicate tool name {:?}.",
+                    "The server listed the tool {:?} more than once.",
                     tool.name
                 )));
             }
@@ -154,10 +161,16 @@ pub fn discover(http: &impl Http, at: &Endpoint) -> Result<Vec<Tool>, Error> {
         match result.get_mut("nextCursor").map(Value::take) {
             None => return Ok(tools),
             Some(Value::String(s)) => cursor = Some(s),
-            _ => return Err(Error::Failed("Invalid nextCursor.".into())),
+            _ => {
+                return Err(Error::Failed(
+                    "The server returned an invalid nextCursor.".into(),
+                ));
+            }
         }
     }
-    Err(Error::Failed("The server lists more than 20 pages.".into()))
+    Err(Error::Failed(
+        "The server's tool list spans more than 20 pages.".into(),
+    ))
 }
 
 #[cfg(test)]
@@ -206,7 +219,10 @@ mod tests {
             json!({"result":{"resultType":"complete","tools":[{"name":"a"}],"nextCursor":""}});
         let last = |name| json!({"result":{"resultType":"complete","tools":[{"name":name}]}});
         assert_eq!(list(200, vec![first.clone(), last("b")]).unwrap().len(), 2);
-        assert!(list(200, vec![first, last("a")]).is_err());
+        assert_eq!(
+            list(200, vec![first, last("a")]).unwrap_err().to_string(),
+            r#"The server listed the tool "a" more than once."#
+        );
         assert!(
             list(
                 200,
@@ -222,13 +238,16 @@ mod tests {
         for (second, reason) in [
             (
                 json!({"error":{"code":-32602,"message":"cursor expired"}}),
-                "The server answered with error -32602: cursor expired",
+                "The server returned error -32602 (cursor expired)",
             ),
             (
                 json!({"error":{"code":-32022,"message":"version","data":{"supported":["2025-11-25"]}}}),
-                "The server answered with error -32022: version",
+                "The server returned error -32022 (version)",
             ),
-            (json!({"result":{"tools":[]}}), "Incomplete tools list."),
+            (
+                json!({"result":{"tools":[]}}),
+                "The server returned an incomplete tool list.",
+            ),
         ] {
             assert_eq!(
                 list(200, vec![first.clone(), second])
@@ -274,30 +293,32 @@ mod tests {
             for id in [json!(null), json!("server-error")] {
                 let reply = json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"  database\n  \tis\u{e0100}\u{2028}\u{3000}down  "}});
                 let suffix = if hint {
-                    ". It may be an older MCP server, which this version does not support yet."
+                    ". The server may use an older version of MCP that sakana-mcp doesn't support yet."
                 } else {
                     ""
                 };
                 assert_eq!(
                     list(status, vec![reply]).unwrap_err().to_string(),
-                    format!("The server answered with error {code}: database is down{suffix}")
+                    format!("The server returned error {code} (database is down){suffix}")
                 );
             }
         }
         for status in [404, 405] {
             assert_eq!(
                 list(status, vec![json!({})]).unwrap_err().to_string(),
-                format!("Listing tools returned HTTP {status}. Check the address.")
+                format!(
+                    "The server returned HTTP {status} for the tool list request. Check the MCP server address."
+                )
             );
         }
         for (status, reason) in [
-            (401, "This server needs a login"),
-            (403, "Access denied. It may need a login"),
+            (401, "This server requires login"),
+            (403, "Access denied. The server may require login"),
         ] {
             assert_eq!(
                 list(status, vec![json!({})]).unwrap_err().to_string(),
                 format!(
-                    "Listing tools returned HTTP {status}. {reason}, which this version does not support."
+                    "The server returned HTTP {status} for the tool list request. {reason}, which this version of sakana-mcp doesn't support."
                 )
             );
         }
@@ -321,7 +342,7 @@ mod tests {
     fn listing_tells_the_user_when_to_try_again() {
         let error = list(429, vec![json!({})]).unwrap_err().to_string();
         assert!(
-            error.contains("429") && error.contains("try again later"),
+            error.contains("429") && error.contains("Try again later."),
             "{error}"
         );
     }

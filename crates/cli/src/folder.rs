@@ -30,7 +30,7 @@ pub(crate) fn root() -> Result<PathBuf> {
 pub(crate) fn round_trip(value: &Value) -> std::result::Result<String, String> {
     let text = toml::to_string(value).map_err(|_| "definition cannot be written as TOML")?;
     if toml::from_str::<Value>(&text).as_ref() != Ok(value) {
-        return Err("definition changes in TOML".into());
+        return Err("converting the definition to TOML and back changes it".into());
     }
     Ok(text)
 }
@@ -69,7 +69,7 @@ impl Add {
         let path = self.destination();
         match path.symlink_metadata() {
             Ok(_) => Err(format!(
-                "{} already exists. Choose another name. Nothing was added.",
+                "{} already exists. Nothing was added. Choose a different server name.",
                 path.display()
             )
             .into()),
@@ -84,7 +84,11 @@ impl Add {
         let mut bytes = 0;
         for tool in picked {
             if !names.insert(tool.name()) {
-                return Err(format!("Duplicate tool name {}.", tool.name()).into());
+                return Err(format!(
+                    "Multiple selected tools have the name {}. Select only one of them.",
+                    tool.name()
+                )
+                .into());
             }
             bytes += tool.bytes;
         }
@@ -112,7 +116,7 @@ impl Add {
             };
             if value.get("name").and_then(Value::as_str) == Some(&module) {
                 return Err(format!(
-                    "{} already uses this server name. Nothing was added.",
+                    "The manifest at {} already uses this server name. Nothing was added. Choose a different server name.",
                     manifest.display()
                 )
                 .into());
@@ -126,7 +130,7 @@ impl Add {
                 };
                 if names.contains(name) {
                     return Err(format!(
-                        "{name} is already in {}. Nothing was added.",
+                        "The tool {name} is already defined in {}. Nothing was added. Choose a different server name.",
                         manifest.display()
                     )
                     .into());
@@ -137,7 +141,7 @@ impl Add {
             }
         }
         if bytes > 65536 {
-            return Err("All MCP definitions exceed 64 KiB. Pick fewer tools.".into());
+            return Err("The MCP definitions total more than 64 KiB. Select fewer tools.".into());
         }
         Ok(bytes)
     }
@@ -151,7 +155,7 @@ impl Add {
             "name": format!("@sakana-mcp/{}", self.name),
             "version": version,
             "display_name": format!("{} (MCP)", self.name),
-            "description": format!("Tools of the MCP server {}", self.endpoint),
+            "description": format!("Tools from the MCP server at {}", self.endpoint),
             "kind": "tool.wasm_module",
             "api_version": "1.0.0",
             "source": source,
@@ -189,7 +193,10 @@ impl Add {
             .map_err(problem("open", &lock_path))?;
         lock.lock().map_err(problem("lock", &lock_path))?;
         if self.total(picked)? != shown {
-            return Err("Installed tools changed. Run add again.".into());
+            return Err(
+                "The total size of the installed MCP definitions has changed. Run add again."
+                    .into(),
+            );
         }
         let folder = self.root.join("wasm_tools");
         fs::create_dir_all(&folder).map_err(problem("create", &folder))?;

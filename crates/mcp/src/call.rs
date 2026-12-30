@@ -16,19 +16,19 @@ pub enum Content {
     },
 }
 
-/// Delivery and completion of one tool invocation.
+/// Delivery and completion status for a single tool call.
 #[derive(Debug, PartialEq)]
 pub enum Report {
     /// No request could have reached the server.
     NotSent(String),
-    /// The action may have taken effect.
+    /// The call may have taken effect.
     Unknown {
         /// Local assessment.
         reason: String,
         /// JSON-RPC message, if present.
         message: Option<String>,
     },
-    /// The server refused this request before execution.
+    /// The server refused the call.
     Refused {
         /// Local assessment.
         reason: String,
@@ -41,7 +41,7 @@ pub enum Report {
     Done {
         /// Whether the tool itself failed.
         is_error: bool,
-        /// Blocks in server order.
+        /// Content blocks in the order the server returned them.
         content: Vec<Content>,
         /// Optional machine-readable result.
         structured: Option<Value>,
@@ -64,7 +64,7 @@ fn complete(value: Value) -> Result<Report, &'static str> {
         let kind = block
             .get("type")
             .and_then(Value::as_str)
-            .ok_or("missing content type")?;
+            .ok_or("missing or invalid content block type")?;
         if kind == "text" {
             let Some(Value::String(text)) = block.get_mut("text").map(Value::take) else {
                 return Err("invalid text block");
@@ -108,23 +108,23 @@ pub fn call(http: &impl Http, at: &Endpoint, tool: &str, arguments: &Map<String,
         Err(Broken::Unknown(e)) => return unknown(e),
     };
     let status = reply.status;
-    let answer = request.answer(reply, &mut (MAX_BYTES as u64));
+    let response = request.response(reply, &mut (MAX_BYTES as u64));
     if (400..500).contains(&status) && status != 408 {
-        let reason = match status {
-            401 => "this tool needs a login, which this version does not support",
-            403 => "access denied. It may need a login, which this version does not support",
-            404 => "check the MCP server address",
-            405 => "the server does not accept POST here",
-            413 => "the request is too large",
-            429 => "too many requests, try again later",
-            _ => "the server rejected the request",
+        let detail = match status {
+            401 => ", this tool requires login, which this version doesn't support",
+            403 => ", access denied. Login may be required but isn't supported in this version",
+            404 => ", not found. Check the MCP server address",
+            405 => ", POST not allowed at this address. Check the MCP server address",
+            413 => ", the request is too large",
+            429 => ", too many requests. Try again later",
+            _ => "",
         };
         return Report::Refused {
-            reason: format!("HTTP {status}, {reason}"),
-            message: answer.ok().and_then(Result::err).map(|f| f.message),
+            reason: format!("HTTP {status}{detail}"),
+            message: response.ok().and_then(Result::err).map(|f| f.message),
         };
     }
-    let value = match answer {
+    let value = match response {
         Ok(Err(fault)) => {
             let code = fault.code;
             let message = Some(fault.message);
@@ -134,12 +134,12 @@ pub fn call(http: &impl Http, at: &Endpoint, tool: &str, arguments: &Map<String,
                     -32700 | -32600 | -32601 | -32602 | -32020 | -32021 | -32022
                 ) {
                 Report::Refused {
-                    reason: format!("error {code}"),
+                    reason: format!("JSON-RPC error {code}"),
                     message,
                 }
             } else {
                 Report::Unknown {
-                    reason: format!("the server reported error {code}"),
+                    reason: format!("the server returned JSON-RPC error {code}"),
                     message,
                 }
             };
@@ -171,7 +171,7 @@ mod tests {
     impl Read for Stream {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
             let n = self.0.read(&mut buf[..1])?;
-            assert!(n != 0 || !self.1, "waited past the answer");
+            assert!(n != 0 || !self.1, "waited past the response");
             Ok(n)
         }
     }
@@ -218,12 +218,12 @@ mod tests {
         );
         stream += &event(json!(2), "other");
         stream += &event(json!("1"), "string");
-        stream += &event(json!(1), "正解").replace(",\"", ",\r\ndata: \"");
+        stream += &event(json!(1), "\u{6b63}\u{89e3}").replace(",\"", ",\r\ndata: \"");
         assert_eq!(
             run(Server(200, "Text/Event-Stream; charset=utf-8", stream)),
             Report::Done {
                 is_error: false,
-                content: vec![Content::Text("正解".into())],
+                content: vec![Content::Text("\u{6b63}\u{89e3}".into())],
                 structured: None
             }
         );

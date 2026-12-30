@@ -106,7 +106,7 @@ fn listing_shows_the_redirect_as_sent() {
         assert_eq!(
             err.to_string(),
             format!(
-                "The server answered HTTP 307 and points to {shown}. Run add with that address if you trust it."
+                "The server returned an HTTP 307 redirect to {shown}. Run add again with the new address only if you trust it."
             )
         );
     }

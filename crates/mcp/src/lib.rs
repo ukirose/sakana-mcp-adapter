@@ -22,7 +22,8 @@ pub use discover::{Error, Tool, discover};
 pub use endpoint::Endpoint;
 pub use wire::{Broken, Http, MAX_BYTES, Reply, Request};
 
-/// Exclude controls, format characters, default ignorables and blank Braille.
+/// Exclude control characters, format characters, default-ignorable code points,
+/// and the blank Braille pattern.
 pub fn visible(c: char) -> bool {
     !c.is_control()
         && !matches!(c,
@@ -47,7 +48,7 @@ pub fn line(text: &str) -> String {
         } else if visible(c) {
             let needed = 1 + usize::from(space);
             if left < needed {
-                out.push_str(" (cut)");
+                out.push_str(" (truncated)");
                 break;
             }
             if space {

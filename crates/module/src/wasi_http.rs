@@ -36,7 +36,7 @@ impl Client {
         let left = self.end.saturating_sub(monotonic_clock::now());
         if left == 0 {
             Err(format!(
-                "no answer within {} s. The user can change --timeout",
+                "timed out after {} s. The user can change --timeout",
                 self.seconds
             ))
         } else {
@@ -45,7 +45,8 @@ impl Client {
     }
 }
 
-// The host prefixes every entry with the server's module id. Keep URLs and payloads out.
+// The host prefixes each log entry with the server's module ID.
+// Do not log URLs or payloads.
 struct Transfer {
     clock: Client,
     status: Option<u16>,
@@ -66,7 +67,7 @@ impl Drop for Transfer {
     }
 }
 
-// WASI resources are children of the handles below them. Rust drops fields in declaration order.
+// Rust drops fields in declaration order, so each WASI resource appears before its parent.
 pub(crate) struct Body {
     ready: Pollable,
     stream: InputStream,
@@ -91,7 +92,8 @@ fn prepare(request: &Request<'_>) -> Result<OutgoingRequest, String> {
     } else {
         Scheme::Http
     };
-    out.set_method(&Method::Post).map_err(|_| "POST refused")?;
+    out.set_method(&Method::Post)
+        .map_err(|_| "cannot set the request method to POST")?;
     out.set_scheme(Some(&scheme))
         .map_err(|_| "invalid scheme")?;
     out.set_authority(Some(request.at.authority()))
@@ -101,12 +103,15 @@ fn prepare(request: &Request<'_>) -> Result<OutgoingRequest, String> {
 
     let body = out.body().map_err(|_| "cannot create request body")?;
     let stream = body.write().map_err(|_| "cannot open request stream")?;
-    // No reader exists before handle. A blocking write here could wait forever.
+    // Nothing reads the request body until `outgoing_handler::handle` runs.
+    // A blocking write here could wait forever.
     let capacity = stream
         .check_write()
         .map_err(|_| "cannot check write capacity")?;
     if capacity < request.body.len() as u64 {
-        return Err(format!("the host accepts only {capacity} request bytes"));
+        return Err(format!(
+            "the host can accept only {capacity} bytes of the request body at once"
+        ));
     }
     stream
         .write(&request.body)
@@ -150,7 +155,7 @@ impl Http for Client {
         let connect = self.left().map_err(Broken::NotSent)? / 2;
         options
             .set_connect_timeout(Some(connect))
-            .map_err(|_| Broken::NotSent("cannot set connect timeout".into()))?;
+            .map_err(|_| Broken::NotSent("cannot set the connection timeout".into()))?;
         let future = outgoing_handler::handle(out, Some(options)).map_err(transport_error)?;
         let headers_ready = future.subscribe();
         let response = loop {
@@ -218,7 +223,9 @@ impl Read for Body {
                 }
                 Err(StreamError::Closed) => return Ok(0),
                 Err(StreamError::LastOperationFailed(_)) => {
-                    return Err(io::Error::other("connection cut while reading"));
+                    return Err(io::Error::other(
+                        "connection lost while reading the response",
+                    ));
                 }
             }
         }

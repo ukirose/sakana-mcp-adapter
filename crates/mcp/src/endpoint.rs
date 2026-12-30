@@ -1,6 +1,6 @@
 use std::{fmt, str::FromStr};
 
-/// An absolute MCP URL whose authority and request target both transports can use unchanged.
+/// An absolute MCP URL. Both transports can use its authority and request target unchanged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Endpoint {
     https: bool,
@@ -38,7 +38,7 @@ impl FromStr for Endpoint {
         let rest = url
             .strip_prefix("https://")
             .or_else(|| url.strip_prefix("http://"))
-            .ok_or("Use an https URL, or http on localhost or 127.0.0.1.")?;
+            .ok_or("Use an HTTPS URL. HTTP is allowed only for localhost and 127.0.0.1.")?;
         if rest.contains(['?', '#', '\\']) || !rest.bytes().all(|b| b.is_ascii_graphic()) {
             return Err("Use an ASCII URL without spaces, backslashes, a query or a fragment.");
         }
@@ -51,7 +51,9 @@ impl FromStr for Endpoint {
                 host
             }
             Some(_) => {
-                return Err("Use a host name without credentials and a port from 1 to 65535.");
+                return Err(
+                    "Use a host name without credentials. If you specify a port, use a number from 1 to 65535.",
+                );
             }
             None => authority,
         };
@@ -67,14 +69,18 @@ impl FromStr for Endpoint {
             return Err("Use a valid host name without credentials.");
         }
         if !https && !matches!(host, "127.0.0.1" | "localhost") {
-            return Err("Only localhost and 127.0.0.1 can use http. Use https.");
+            return Err(
+                "HTTP is allowed only for localhost and 127.0.0.1. Use HTTPS for this server.",
+            );
         }
         let mut bytes = path.bytes();
         while let Some(b) = bytes.next() {
             if b == b'%' {
                 for _ in 0..2 {
                     if !bytes.next().is_some_and(|c| c.is_ascii_hexdigit()) {
-                        return Err("Invalid percent encoding in the URL.");
+                        return Err(
+                            "Invalid percent encoding in the URL path. Each % must be followed by two hexadecimal digits.",
+                        );
                     }
                 }
             } else if !b.is_ascii_alphanumeric() && !b"-._~!$&'()*+,;=:@/".contains(&b) {
