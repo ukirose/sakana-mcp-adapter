@@ -61,3 +61,16 @@ jobs:
         if: runner.os == 'macOS'
         run: cargo test --locked -p cli --lib --test command
       - run: cargo test --locked -p cli --test e2e -- --ignored --test-threads=1
+      # The last version that speaks only older revisions. The date pins its dependencies.
+      - name: Start the official MCP server "everything" 1.0.0
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          npm install --prefix everything --ignore-scripts --no-audit --no-fund \
+            --before=2026-10-12 @modelcontextprotocol/server-everything@1.0.0
+          PORT=3001 node everything/node_modules/@modelcontextprotocol/server-everything/dist/index.js \
+            streamableHttp > everything.log 2>&1 &
+          curl --silent --output /dev/null --retry 20 --retry-delay 1 --retry-connrefused \
+            http://127.0.0.1:3001/mcp
+          echo "EVERYTHING_URL=http://127.0.0.1:3001/mcp" >> "$GITHUB_ENV"
+      - run: cargo test --locked -p cli --test everything -- --ignored

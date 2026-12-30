@@ -6,7 +6,7 @@ This unofficial personal project has no affiliation with Sakana AI.
 
 **In development, not released yet.** `sakana-mcp add`, `list`, and `remove` are implemented. A command that updates installed tools is planned.
 
-- `add` supports revision `2026-07-28` of the MCP specification. If a server uses an older revision, `add` says so and stops.
+- `add` supports servers that use revision `2026-07-28`, `2025-11-25`, `2025-06-18`, or `2025-03-26` of the MCP specification. It shows which revision the server uses. Tests for the three older revisions don't yet include tool calls to public servers.
 - Local `stdio` servers and servers that require login (such as Notion, Linear, and GitHub) are unsupported.
 - `add` checks the server's TLS certificate against Mozilla's root certificates. It doesn't use your operating system's root certificates. You can't yet add a server whose certificate was issued by a private corporate certificate authority (CA), even if your operating system trusts that CA.
 - The adapter doesn't pass images or audio from tool results to the model. The model receives only their type and size.
@@ -28,6 +28,7 @@ target/release/sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
 
 ```text
 $ sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
+The server uses MCP 2026-07-28.
 1. mcp__deepwiki__ask_wiki_question
    520 bytes. Ask any question about a GitHub repository's codebase and get...
 2. mcp__deepwiki__read_wiki_contents
@@ -68,7 +69,7 @@ wasm_tools and restart Sakana Code.
 
 `add` puts all the tools you select from one server in a single folder under `wasm_tools`. Sakana Code loads each folder as a module at startup. **Quit every running instance of Sakana Code and start it again.** Opening a new chat isn't enough.
 
-Each call times out after 30 seconds by default. Pass `--timeout SECONDS` to `add` to change the timeout, up to 300 seconds.
+Each call times out after 30 seconds by default. Pass `--timeout SECONDS` to `add` to change the timeout, up to 300 seconds. For the three older revisions, the handshake adds two requests per call. The adapter may send a third request to end the session. The same timeout covers these requests and any replies to `ping`. Only `tools/call` includes the tool arguments.
 
 **Once a request has been sent, you can't cancel it.** Interrupting the chat won't stop it. If a tool writes data, check the result on the server before trying again.
 

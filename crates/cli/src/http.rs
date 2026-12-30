@@ -52,31 +52,32 @@ impl Http for Client {
             .deadline
             .checked_duration_since(Instant::now())
             .ok_or_else(|| Broken::NotSent(TIMEOUT.into()))?;
-        let mut post = self
+        let unknown = |e| Broken::Unknown(listing_error(e).to_string());
+        let method = if req.body.is_some() { "POST" } else { "DELETE" };
+        let mut request = ureq::http::Request::builder()
+            .method(method)
+            .uri(req.at.to_string());
+        for (key, value) in &req.headers {
+            request = request.header(*key, value);
+        }
+        let request = request
+            .body(req.body.as_deref().unwrap_or_default())
+            .map_err(|e| unknown(e.into()))?;
+        let request = self
             .agent
-            .post(req.at.to_string())
-            .config()
+            .configure_request(request)
             .timeout_global(Some(remaining))
             .build();
-        for (key, value) in &req.headers {
-            post = post.header(*key, value);
-        }
-        let response = post
-            .send(req.body.as_slice())
-            .map_err(|e| Broken::Unknown(listing_error(e).to_string()))?;
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_owned();
+        let response = self.agent.run(request).map_err(unknown)?;
+        let header = |name: &str| {
+            let value = response.headers().get(name)?;
+            Some(String::from_utf8_lossy(value.as_bytes()).into_owned())
+        };
         Ok(Reply {
             status: response.status().as_u16(),
-            location: response
-                .headers()
-                .get("location")
-                .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned()),
-            content_type,
+            location: header("location"),
+            content_type: header("content-type").unwrap_or_default(),
+            session_id: header("mcp-session-id"),
             body: Body(response.into_body().into_reader()),
         })
     }

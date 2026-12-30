@@ -297,6 +297,7 @@ fn parameter_names(schema: &Value) -> Option<Value> {
 pub(crate) mod tests {
     use super::*;
     use crate::{Add, list::list, remove::remove};
+    use mcp::{Found, Link};
     use serde_json::{Value, json};
     use std::{
         collections::BTreeMap,
@@ -336,9 +337,19 @@ tools. Quit all instances, then start it again.
 
         /// Install a server like a user who approves every tool. Return what `add` prints.
         pub fn try_add(&self, name: &str, tools: Value) -> crate::Result<String> {
+            self.install(name, Link::Current, tools)
+        }
+
+        fn install(&self, name: &str, link: Link, tools: Value) -> crate::Result<String> {
+            let found = Found {
+                // Only for display.
+                revision: "2026-07-28",
+                link,
+                tools: serde_json::from_value(tools)?,
+            };
             let mut out = Vec::new();
             Add::new(&self.root(), name, "https://example.org/mcp", 30)?.install(
-                serde_json::from_value(tools)?,
+                found,
                 &b"all\ny\n"[..],
                 &mut out,
             )?;
@@ -708,13 +719,29 @@ All MCP definitions total 428 bytes.
         home.edit(|m| {
             m["new"] = json!({"a":[1,{"b":2}]});
             m["parameters"]["new"] = json!(true);
-            // Step 2 replaces the text "current" with a table for some servers.
-            m["parameters"]["speaks"] = json!({"older":{"end_session":true}});
             m["parameters"]["tools"]["mcp__docs__lookup"]["new"] = json!("a");
         });
         assert_eq!(home.list(), before);
         home.remove("docs").unwrap();
         assert!(!home.folder("mcp-docs").exists());
+    }
+
+    // For such a server, `add` writes `speaks` as a table.
+    #[test]
+    fn servers_with_an_older_revision_are_listed_and_removed_too() {
+        let home = Home::new();
+        home.add("docs", json!([tool("lookup")]));
+        let before = home.list();
+        home.remove("docs").unwrap();
+        for end_session in [false, true] {
+            let link = Link::Older { end_session };
+            home.install("docs", link, json!([tool("lookup")])).unwrap();
+            let manifest = fs::read_to_string(home.manifest()).unwrap();
+            assert!(manifest.contains("[parameters.speaks.older]"), "{manifest}");
+            assert_eq!(home.list(), before);
+            home.remove("docs").unwrap();
+            assert!(!home.folder("mcp-docs").exists());
+        }
     }
 
     #[test]

@@ -14,5 +14,8 @@ serde_json.workspace = true
 [target.'cfg(target_os = "wasi")'.dependencies]
 wit-bindgen.workspace = true
 
+[dev-dependencies]
+wit-bindgen.workspace = true
+
 [lib]
 crate-type = ["cdylib"]

@@ -11,7 +11,7 @@ mod remove;
 mod server;
 
 use define::Approved;
-use mcp::{Endpoint, Tool};
+use mcp::{Endpoint, Found};
 use std::{
     error::Error,
     io::{BufRead, Write},
@@ -66,12 +66,13 @@ impl Add {
     /// Install the selected tools only if the user confirms.
     pub fn install(
         &self,
-        tools: Vec<Tool>,
+        found: Found,
         mut input: impl BufRead,
         mut out: impl Write,
     ) -> Result<()> {
+        writeln!(out, "The server uses MCP {}.", found.revision)?;
         let mut candidates = Vec::new();
-        for tool in tools {
+        for tool in found.tools {
             let name: String = tool.name.chars().take(60).collect();
             match Approved::define(&self.name, tool) {
                 Ok(tool) => candidates.push(tool),
@@ -100,7 +101,7 @@ impl Add {
             writeln!(out, "Nothing was added.")?;
             return Ok(());
         }
-        self.write(&picked, total)?;
+        self.write(&picked, found.link, total)?;
         let _ = writeln!(
             out,
             "Added. Quit all instances of Sakana Code, then start it again.
@@ -149,8 +150,8 @@ pub fn run(args: &[String]) -> Result<()> {
         _ => return Err(usage.into()),
     };
     let add = Add::new(&folder::root()?, name, url, timeout)?;
-    let tools = mcp::discover(&http::Client::new(), &add.endpoint)?;
-    add.install(tools, std::io::stdin().lock(), std::io::stdout().lock())
+    let found = mcp::discover(&http::Client::new(), &add.endpoint)?;
+    add.install(found, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 #[cfg(test)]
@@ -160,6 +161,7 @@ mod preview;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcp::Link;
     use serde_json::{Value, json};
     use std::fs;
 
@@ -183,6 +185,14 @@ mod tests {
         }
     }
 
+    fn found(tools: Value) -> Found {
+        Found {
+            revision: "2026-07-28",
+            link: Link::Current,
+            tools: serde_json::from_value(tools).unwrap(),
+        }
+    }
+
     #[test]
     fn recorded_definitions_survive_installation() {
         let home = Home::new("recorded");
@@ -193,12 +203,8 @@ mod tests {
             let add = home.add(&name);
             let mut output = Vec::new();
             let count = list.as_array().unwrap().len();
-            add.install(
-                serde_json::from_value(list).unwrap(),
-                &b"all\ny\n"[..],
-                &mut output,
-            )
-            .unwrap();
+            add.install(found(list), &b"all\ny\n"[..], &mut output)
+                .unwrap();
             let text = String::from_utf8(output).unwrap();
             let manifest = preview::installed(&add.destination(), &text);
             assert_eq!(count, manifest["tools"].as_array().unwrap().len(), "{text}");
@@ -238,17 +244,14 @@ mod tests {
             {"name":"list","description":"List entries.","inputSchema":{"type":"object","properties":{},"required":[]}}
         ]);
         let mut output = Vec::new();
-        add.install(
-            serde_json::from_value(tools.clone()).unwrap(),
-            &b"all\ny\n"[..],
-            &mut output,
-        )
-        .unwrap();
+        add.install(found(tools.clone()), &b"all\ny\n"[..], &mut output)
+            .unwrap();
         let text = String::from_utf8(output).unwrap();
         assert_eq!(
             text,
             format!(
-                r#"1. mcp__docs__lookup
+                r#"The server uses MCP 2026-07-28.
+1. mcp__docs__lookup
    551 bytes, server says read-only. Look up entries.
 2. mcp__docs__edit
    669 bytes, server says it can make changes. First.
@@ -328,12 +331,44 @@ wasm_tools and restart Sakana Code.
     }
 
     #[test]
+    fn the_manifest_keeps_the_link_of_the_server() {
+        let home = Home::new("link");
+        for (name, revision, link, speaks) in [
+            ("a", "2026-07-28", Link::Current, json!("current")),
+            (
+                "b",
+                "2025-06-18",
+                Link::Older { end_session: true },
+                json!({"older":{"end_session":true}}),
+            ),
+            (
+                "c",
+                "2025-03-26",
+                Link::Older { end_session: false },
+                json!({"older":{"end_session":false}}),
+            ),
+        ] {
+            let add = home.add(name);
+            let mut out = Vec::new();
+            let found = Found {
+                revision,
+                link,
+                ..found(json!([{"name":"a","inputSchema":{"type":"object"}}]))
+            };
+            add.install(found, &b"all\ny\n"[..], &mut out).unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.starts_with(&format!("The server uses MCP {revision}.\n1. ")));
+            let manifest = preview::installed(&add.destination(), &text);
+            assert_eq!(manifest["parameters"]["speaks"], speaks);
+            assert!(!manifest.to_string().contains(revision));
+        }
+    }
+
+    #[test]
     fn no_default_choice_and_no_write_before_yes() {
         let home = Home::new("cancel");
         let add = home.add("s");
-        let tools = || {
-            serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}])).unwrap()
-        };
+        let tools = || found(json!([{"name":"a","inputSchema":{"type":"object"}}]));
         for input in ["", "\ny\n", "all\n", "all\nn\n"] {
             add.install(tools(), input.as_bytes(), std::io::sink())
                 .unwrap();
@@ -354,12 +389,7 @@ wasm_tools and restart Sakana Code.
                 "b":{"type":"array","items":{"type":"object","properties":{"key":{"type":"string"}}}}
             }}},{"name":"second","inputSchema":{"type":"object"}}]);
         let mut out = Vec::new();
-        add.install(
-            serde_json::from_value(tools).unwrap(),
-            &b"1\ny\n"[..],
-            &mut out,
-        )
-        .unwrap();
+        add.install(found(tools), &b"1\ny\n"[..], &mut out).unwrap();
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("invalid minLength"));
         let data: Value =
@@ -467,12 +497,8 @@ wasm_tools and restart Sakana Code.
         }
         let mut out = Vec::new();
         assert!(
-            add.install(
-                serde_json::from_value(Value::Array(tools)).unwrap(),
-                &b"all\ny\n"[..],
-                &mut out
-            )
-            .is_err()
+            add.install(found(Value::Array(tools)), &b"all\ny\n"[..], &mut out)
+                .is_err()
         );
         let text = String::from_utf8(out).unwrap();
         assert!(text.contains("taskSupport is set to 'required'"));
@@ -502,9 +528,7 @@ wasm_tools and restart Sakana Code.
                 "x".repeat(size)
             );
             fs::write(&path, &original).unwrap();
-            let tools =
-                serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}]))
-                    .unwrap();
+            let tools = found(json!([{"name":"a","inputSchema":{"type":"object"}}]));
             let mut output = Vec::new();
             let error = add
                 .install(tools, &b"all\ny\n"[..], &mut output)
@@ -523,8 +547,7 @@ wasm_tools and restart Sakana Code.
         let stage = home.0.join(".sakana-mcp");
         fs::create_dir(&stage).unwrap();
         fs::write(stage.join("old.wasm"), "partial").unwrap();
-        let tools =
-            serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}])).unwrap();
+        let tools = found(json!([{"name":"a","inputSchema":{"type":"object"}}]));
         add.install(tools, &b"all\ny\n"[..], std::io::sink())
             .unwrap();
         assert!(!stage.exists());
@@ -538,8 +561,7 @@ wasm_tools and restart Sakana Code.
         let add = home.add("s");
         let path = home.0.join("sakana-mcp.lock");
         fs::create_dir(&path).unwrap();
-        let tools =
-            serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}])).unwrap();
+        let tools = found(json!([{"name":"a","inputSchema":{"type":"object"}}]));
         let error = add
             .install(tools, &b"all\ny\n"[..], std::io::sink())
             .unwrap_err()
@@ -568,9 +590,7 @@ wasm_tools and restart Sakana Code.
         symlink(home.0.join("external.toml"), foreign.join("manifest.toml")).unwrap();
         let original = "[[tools]]\nname = 'mcp__s__a'\n";
         fs::write(home.0.join("external.toml"), original).unwrap();
-        let tools = || {
-            serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}])).unwrap()
-        };
+        let tools = || found(json!([{"name":"a","inputSchema":{"type":"object"}}]));
         let error = home
             .add("s")
             .install(tools(), &b"all\ny\n"[..], std::io::sink())
@@ -617,9 +637,7 @@ wasm_tools and restart Sakana Code.
                 fs::create_dir(&target).unwrap();
             }
             symlink(&target, &link).unwrap();
-            let tools =
-                serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}]))
-                    .unwrap();
+            let tools = found(json!([{"name":"a","inputSchema":{"type":"object"}}]));
             assert!(
                 add.install(tools, &b"all\ny\n"[..], std::io::sink())
                     .is_err(),
@@ -642,12 +660,8 @@ wasm_tools and restart Sakana Code.
         });
         let tools = json!([{"name":"read","inputSchema":{"type":"object","properties":fields}}]);
         let mut out = Vec::new();
-        add.install(
-            serde_json::from_value(tools).unwrap(),
-            &b"all\ny\n"[..],
-            &mut out,
-        )
-        .unwrap();
+        add.install(found(tools), &b"all\ny\n"[..], &mut out)
+            .unwrap();
         let text = String::from_utf8(out).unwrap();
         let manifest = preview::installed(&add.destination(), &text);
         let props = &manifest["tools"][0]["parameters"]["properties"];
@@ -721,12 +735,8 @@ wasm_tools and restart Sakana Code.
             tools.push(json!({"name":format!("bad{i}"),"inputSchema":{"type":"object","properties":{(format!("a{c}b")):{"type":"string"}}}}));
         }
         let mut out = Vec::new();
-        add.install(
-            serde_json::from_value(Value::Array(tools)).unwrap(),
-            &b"all\ny\n"[..],
-            &mut out,
-        )
-        .unwrap();
+        add.install(found(Value::Array(tools)), &b"all\ny\n"[..], &mut out)
+            .unwrap();
         let text = String::from_utf8(out).unwrap();
         assert_eq!(
             text.replace("\n  ", " ")
@@ -754,12 +764,8 @@ wasm_tools and restart Sakana Code.
         }
         tools.push(json!({"name":"six","inputSchema":{"type":"object","properties":{"p":{"type":"array","items":nested}}}}));
         let mut out = Vec::new();
-        add.install(
-            serde_json::from_value(Value::Array(tools)).unwrap(),
-            &b"all\ny\n"[..],
-            &mut out,
-        )
-        .unwrap();
+        add.install(found(Value::Array(tools)), &b"all\ny\n"[..], &mut out)
+            .unwrap();
         let text = String::from_utf8(out).unwrap();
         let manifest = preview::installed(&add.destination(), &text);
         let tools = manifest["tools"].as_array().unwrap();
@@ -796,12 +802,8 @@ wasm_tools and restart Sakana Code.
             {"name":"too_many","description":"a\n".repeat(200),"inputSchema":{"type":"object"}}
         ]);
         let mut out = Vec::new();
-        add.install(
-            serde_json::from_value(tools).unwrap(),
-            &b"all\ny\n"[..],
-            &mut out,
-        )
-        .unwrap();
+        add.install(found(tools), &b"all\ny\n"[..], &mut out)
+            .unwrap();
         let text = String::from_utf8(out).unwrap();
         let manifest = preview::installed(&add.destination(), &text);
         assert_eq!(manifest["tools"].as_array().unwrap().len(), 2);
@@ -855,8 +857,7 @@ wasm_tools and restart Sakana Code.
                 Ok(())
             }
         }
-        let tools =
-            serde_json::from_value(json!([{"name":"a","inputSchema":{"type":"object"}}])).unwrap();
+        let tools = found(json!([{"name":"a","inputSchema":{"type":"object"}}]));
         add.install(tools, &b"all\ny\n"[..], Output(add.destination()))
             .unwrap();
         assert!(add.destination().join("manifest.toml").is_file());
@@ -871,15 +872,15 @@ wasm_tools and restart Sakana Code.
                 &self,
                 _: &mcp::Request<'_>,
             ) -> std::result::Result<mcp::Reply<Self::Body>, mcp::Broken> {
-                Ok(mcp::Reply {status:200,location:None,content_type:String::new(),
+                Ok(mcp::Reply {status:200,location:None,content_type:String::new(),session_id:None,
                     body:br#"{"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","tools":[{"name":"lookup","description":"a\ud83d","inputSchema":{"type":"object"}}]}}"#})
             }
         }
         let home = Home::new("emoji");
         let add = home.add("docs");
-        let tools = mcp::discover(&Server, &add.endpoint).unwrap();
+        let found = mcp::discover(&Server, &add.endpoint).unwrap();
         let mut out = Vec::new();
-        add.install(tools, &b"all\ny\n"[..], &mut out).unwrap();
+        add.install(found, &b"all\ny\n"[..], &mut out).unwrap();
         let manifest = preview::installed(&add.destination(), &String::from_utf8(out).unwrap());
         assert_eq!(manifest["tools"][0]["description"], "[docs] a\u{fffd}");
     }

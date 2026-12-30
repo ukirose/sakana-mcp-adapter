@@ -31,13 +31,14 @@ impl Home {
 
     /// Install a server like a user who approves every tool. This needs no network.
     fn add(&self, name: &str, url: &str, tools: Value) {
+        let found = mcp::Found {
+            revision: "2026-07-28",
+            link: mcp::Link::Current,
+            tools: serde_json::from_value(tools).unwrap(),
+        };
         cli::Add::new(&self.root(), name, url, 30)
             .unwrap()
-            .install(
-                serde_json::from_value(tools).unwrap(),
-                &b"all\ny\n"[..],
-                std::io::sink(),
-            )
+            .install(found, &b"all\ny\n"[..], std::io::sink())
             .unwrap();
     }
 

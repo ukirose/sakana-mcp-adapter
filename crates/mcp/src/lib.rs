@@ -1,4 +1,4 @@
-//! Stateless MCP over HTTP, revision 2026-07-28.
+//! MCP over Streamable HTTP. Revision 2026-07-28 and the three before it.
 #![forbid(unsafe_code)]
 #![cfg_attr(
     not(test),
@@ -14,13 +14,15 @@
 mod call;
 mod discover;
 mod endpoint;
+mod older;
 mod sse;
 mod wire;
 
 pub use call::{Content, Report, call};
-pub use discover::{Error, Tool, discover};
+pub use discover::{Found, Tool, discover};
 pub use endpoint::Endpoint;
-pub use wire::{Broken, Http, MAX_BYTES, Reply, Request};
+pub use older::Link;
+pub use wire::{Broken, Http, MAX_BYTES, Object, Reply, Request};
 
 /// Exclude control characters, format characters, default-ignorable code points,
 /// and the blank Braille pattern.
