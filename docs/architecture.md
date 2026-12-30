@@ -2,7 +2,7 @@
 
 This document specifies version 0.1 of `sakana-mcp-adapter`.
 
-**Status on 2026-12-30.** Step 1 implements `sakana-mcp add` for servers that use MCP 2026-07-28, the current revision, and the Wasm module that calls their tools. Step 2 adds support for servers that use MCP 2025-11-25, 2025-06-18, or 2025-03-26. This document calls them older servers. `add` is the only command. Checks 1 to 5 of step 1 pass on [GitHub Actions on Linux and macOS](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with the released Sakana Code 0.2.1. Check 6, the trial with a real model, remains open. Section 12 describes the remaining steps.
+**Status on 2026-12-30.** Step 1 implements `sakana-mcp add` for servers that use MCP 2026-07-28, the current revision, and the Wasm module that calls their tools. Step 2 adds support for servers that use MCP 2025-11-25, 2025-06-18, or 2025-03-26. This document calls them older servers. Step 3 adds `list` and `remove`. Checks 1 to 5 of step 1 pass on [GitHub Actions on Linux and macOS](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with the released Sakana Code 0.2.1. Check 6, the trial with a real model, remains open. Section 12 describes the remaining steps.
 
 The source references use Sakana Code at commit 7e05ec9 and the MCP specifications dated 2026-07-28, 2025-11-25, 2025-06-18, and 2025-03-26. "Run" marks measurements with Sakana Code 0.2.1 on macOS and a mock of the model API.
 
@@ -42,6 +42,7 @@ Version 0.1 excludes servers that require login, servers that use stdio, HTTP+SS
 | H13 | The host looks for a native helper (`[[sidecar]]`) beside the executable or in `SAKANA_SIDECAR_DIR`. This setting applies to the entire program. | tools/sidecar_host.rs:132-151 |
 | H14 | The host runs tools without asking the user. No permission mode restricts a module's network access. `--deny-network` applies only to shell commands. | session.rs:1401-1449, docs/USER_GUIDE.md |
 | H15 | If a tool module fails to load, the host skips it and writes a line to `$SAKANA_HOME/cli-log.txt`. `sakana module list` and `check` do not recognize tool modules. | tools/wasm.rs:1037-1070 |
+| H16 | The host reads all manifests first and all components after that. It keeps each component in memory. **Run.** A process that has already loaded a module can still call its tools after `remove` deletes the folder. | tools/wasm.rs:709-725, 991-1063 |
 
 ## 3. What servers do
 
@@ -76,9 +77,9 @@ A public tool list does not guarantee that every tool works without login. Googl
 | A local gateway process | Someone must start, stop, and protect the process. |
 | Another engine | It takes over the entire agent loop. |
 
-One module per server gives each server its own switch (H4) and its own folder. Step 3 will let `remove` delete that folder. Step 5 will give each server its own login.
+One module per server gives each server its own switch (H4) and its own folder. `remove` deletes that folder. Step 5 will give each server its own login.
 
-The design has two costs. Every model request includes every definition (H7). Installed definitions can become outdated. Today, the user must move the folder out of `wasm_tools` and run `add` again to update them. Step 3 will add `sync` for this purpose.
+The design has two costs. Every model request includes every definition (H7). Installed definitions can become outdated. To update the definitions, the user can run `remove` and then `add`. The plan for step 3 includes `sync` for updates.
 
 ## 5. Parts
 
@@ -101,7 +102,10 @@ crates/cli/       the program sakana-mcp, holds the Wasm bytes
   define.rs       MCP tool to Approved
   folder.rs       manifest.toml, lock, and folder rename
   ask.rs          tool selection, preview, and approval
-  lib.rs          add. Step 3 will add sync, list, and remove
+  server.rs       reads and checks the folders in wasm_tools for list and remove
+  list.rs         formats and prints the server and tool list
+  remove.rs       moves the server's folder with one rename, then deletes it
+  lib.rs          parses command arguments and implements add. The plan for step 3 includes sync
   main.rs         process arguments and exit status
 wit/              Sakana Code interfaces, with commit and licence
 testdata/         recorded definitions
@@ -180,7 +184,37 @@ impl Add {
 }
 ```
 
-`Link` says how the module calls the server. `add` saves the `Link` from `discover` in the manifest. It uses `Found.revision` only to display the MCP revision. Step 3 will add `Server` to read and write installed modules for `sync`, `list`, and `remove`.
+`Link` says how the module calls the server. `add` saves the `Link` from `discover` in the manifest. It uses `Found.revision` only to display the MCP revision.
+
+`list` and `remove` read installed modules through one function, `Folder::read`. It parses the manifest once and returns a `Folder`. It ignores fields that it does not know, so a later version can add fields.
+
+```rust
+// crates/cli/src/server.rs
+pub(crate) struct Folder {
+    pub path: PathBuf,
+    /// The definitions whose names start with `mcp__`. `add` counts the same ones.
+    pub tools: Vec<Definition>,
+    /// Whether the manifest indicates that another program created the folder.
+    pub foreign: bool,
+    /// The server details or the reason `list` shows a folder path instead.
+    pub server: Result<Server, String>,
+    /// Why `remove` leaves the folder unchanged, if it does.
+    pub refusal: Option<String>,
+}
+pub(crate) struct Server {
+    pub name: String,
+    pub version: String,
+    pub endpoint: Endpoint,
+    /// The first problem with the tool definitions, `source`, or the Wasm file.
+    pub damage: Option<String>,
+}
+pub(crate) struct Definition { pub name: String, pub bytes: usize }
+pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>, String>;
+```
+
+`server` and `refusal` answer different questions. If the server's folder is a symbolic link, Sakana Code can still load the module. `remove` leaves the link in place. If only the Wasm file is missing, Sakana Code cannot load the module. `remove` can still delete the folder.
+
+`add` reads the other manifests with its own code in `folder.rs`. A test checks that `add` and `list` show the same total.
 
 `define` parses each schema into `Field` and `Kind` and generates the definition for Sakana Code from that representation. The parser rejects values such as negative lengths and `enum` values of the wrong type. `Field.nullable` records whether the type allows null.
 
@@ -258,18 +292,29 @@ Under the lock, `add` rechecks the destination, duplicate names, and the total b
 
 `add` clears and recreates `.sakana-mcp` beside `wasm_tools`. It writes the Wasm file and the manifest there and calls `sync_all` on each file. It checks the destination once more and moves the complete folder into `wasm_tools` with one rename. Sakana Code cannot see a partly written module. File errors identify the operation and path and state that nothing was added.
 
-**Planned for step 3.** The commands that change installed modules will share the lock and make each change visible with one rename.
+**Removing.** `remove` takes the same lock as `add`. Under the lock, it makes these changes in order.
 
-| Command | Planned write sequence |
-|---|---|
-| `sync` | Write the new Wasm file beside the old one. Rename the new manifest over the old manifest. Keep the old Wasm file until `remove` runs because a Sakana Code process may be starting and about to read it. |
-| `remove` | Move the folder out of `wasm_tools`, then delete the files that `sakana-mcp` owns. |
+1. Delete `.sakana-mcp` and all its contents if the folder exists.
+2. Check the server's folder. Move it from `wasm_tools` to `.sakana-mcp` with one rename.
+3. Delete the folder and all its contents.
 
-Step 3 will also add checks for damaged and foreign folders. The commands will report the path and leave a server folder unchanged if it is a symbolic link, contains unknown files, has a `written_by` value other than `sakana-mcp`, or uses a different `format`. The current `add` does not perform these checks on other modules.
+Sakana Code does not look in `.sakana-mcp`. A process that starts during removal either loads the entire module or skips it. Sakana Code reads the manifest before it opens the Wasm file. If `remove` moves the folder between these steps, Sakana Code skips the module (H15, H16). If `remove` stops after the move, files may remain in `.sakana-mcp`. Both `remove` and `add` clear that folder before moving a module.
+
+`remove` deletes the whole folder, including files that `sakana-mcp` did not write. It deletes symbolic links inside the folder without following them. `remove` leaves the folder unchanged and reports the path and the reason in these cases.
+
+- The configuration root, `wasm_tools`, the folder, the lock file, or `.sakana-mcp` is a symbolic link.
+- `written_by` is not `sakana-mcp`, or `format` is not 1.
+- `remove` cannot read the manifest or parse it as TOML. It requires a regular file of at most 128 MiB with valid UTF-8 text.
+
+`add` accepts at most 64 KiB of definitions, but their manifest can reach about 90 MB. The TOML serializer repeats the full key path in each nested table header. If a default value is a list of records, each record has its own header. The 128 MiB limit lets `remove` read manifests of that size. A limit below that size could prevent `remove` from deleting a folder that `add` creates.
+
+For other modules, `add` skips manifests it cannot read or parse. It does not check their file size, `written_by`, or `format`.
+
+**Planned for step 3.** For `sync`, take the same lock as `add` and `remove`. Write the new Wasm file beside the old one. Replace the manifest with one rename. Keep the old Wasm file until `remove` runs. A Sakana Code process that has read the old manifest may still need that file.
 
 ## 7. Adding, syncing, removing
 
-`add` is implemented. Step 3 will add `sync`, `list`, and `remove`.
+The CLI supports `add`, `list`, and `remove`. The plan for step 3 also includes `sync`.
 
 **`add NAME URL [--timeout SECONDS]`**
 
@@ -341,9 +386,42 @@ The program reads the user's selection and approval from standard input. It acce
 
 Without approval, `sync` will leave the installed module unchanged. If no tools would remain, it will leave the module unchanged and suggest `remove`. A different address identifies a different server. To change the address in step 3, the user will run `remove` followed by `add`.
 
-**`list`, planned for step 3.** `list` will make no changes and require no network access. It will list servers and tools, report the total size of all definitions, and show the version of each folder. It will identify damaged and foreign folders and warn that a running Sakana Code process may still use the previous state.
+**`list`.** `list` changes nothing, takes no lock, and needs no network. It reads every folder in `wasm_tools` and follows links, as Sakana Code does. For each server it can identify, `list` prints the name, the version of `sakana-mcp` that created the folder, and the URL. It shows each tool name with the size of its definition in bytes. For each remaining folder, it prints the path and explains why it cannot show the server details.
 
-**`remove NAME`, planned for step 3.** `remove` will take the server's folder out of `wasm_tools` as described in section 6. The user will still need to restart Sakana Code.
+```text
+$ sakana-mcp list
+deepwiki (written by sakana-mcp 0.1.0)
+  https://mcp.deepwiki.com/mcp
+  mcp__deepwiki__read_wiki_structure (331 bytes)
+/home/you/.config/ai.sakana.sakanacode/wasm_tools/mcp-docs
+  The folder is damaged: name in manifest.toml is missing or invalid.
+/home/you/.config/ai.sakana.sakanacode/wasm_tools/weather
+  sakana-mcp didn't write this folder.
+
+All MCP definitions total 331 bytes.
+
+If Sakana Code was running during the last change, it may still use the old
+tools. Quit all instances, then start it again.
+```
+
+Both `list` and `add` count the bytes of installed definitions whose names start with `mcp__`. They include readable definitions in damaged and foreign folders in `wasm_tools`. `list` skips manifests larger than 128 MiB. `add` has no such limit on manifest size. Its total also includes the selected definitions. If `list` finds no definition, it prints `No MCP tools are installed.` If a folder cannot be read, it prints `No MCP tools were found, but at least one folder can't be read.` instead.
+
+A folder is damaged if a file or a field that `list` needs is missing or invalid, or if the Wasm file does not match the hash in its name. For each tool, `list` compares the parameter names in the definition with those in `[parameters.tools]` at every level. `add` writes both sets of names from the same approved definition. A mismatch can reveal a truncated manifest. If only the tool definitions or the Wasm file fail validation, `list` still shows the server name, the `sakana-mcp` version, and the URL.
+
+For a server named NAME, `list` expects a folder named `mcp-NAME`. It reports any mismatch because Sakana Code can load the module under any folder name. `list` also reports folders without a manifest and broken symbolic links. Either can prevent `add` from creating its folder. If a server works but its folder is a symbolic link, `list` says so and prints the path below the tools, because `remove` refuses such a folder. `list` succeeds even if it names damaged folders. It does not know whether a module is turned off in Sakana Code (H4).
+
+Tool names pass through `line` and are wrapped at 78 columns like the text in `add`. The version must be one word of at most 40 letters, digits, dots, plus signs, and hyphens. An address or a path stays on one line so that the user can copy it. Invisible characters in a path appear as codes.
+
+**`remove NAME`.** `remove` checks NAME by the rule of `add` and makes the changes in section 6. It asks no question.
+
+```text
+$ sakana-mcp remove deepwiki
+Removed. Quit all instances of Sakana Code, then start it again.
+Starting a new chat isn't enough.
+Until you restart, the agent may still use the removed tools.
+```
+
+The command succeeds even if standard output closes after the move. If `remove` refuses a server's folder, the message names the folder and the reason and explains how to remove it by hand. If nothing is installed under NAME, the message explains the restart again, because a running Sakana Code can still have the tools. `remove` does not change the settings of Sakana Code.
 
 ## 8. From an MCP tool to a tool of Sakana Code
 
@@ -542,7 +620,7 @@ The tests do not yet cover tool calls to older public servers. Step 4 includes t
 | Job | Where | What runs |
 |---|---|---|
 | `check` | Ubuntu 24.04 | `cargo fmt --check`, the release build of the Wasm component, Clippy for native targets and Wasm, the workspace library tests, and the `command` and `imports` tests. |
-| `e2e` | Ubuntu 24.04 on x86_64 and macOS 15 on arm64 | The release build of the Wasm component and the seven tests in `crates/cli/tests/e2e.rs`, one at a time, with the released Sakana Code 0.2.1. Then the test in `crates/cli/tests/everything.rs`. |
+| `e2e` | Ubuntu 24.04 on x86_64 and macOS 15 on arm64 | The release build of the Wasm component and the nine tests in `crates/cli/tests/e2e.rs`, one at a time, with the released Sakana Code 0.2.1. Then the test in `crates/cli/tests/everything.rs`. On macOS also the library tests of `cli` and the `command` tests, because file names, links, and locks differ there. |
 
 The `e2e` job downloads the Sakana Code release archive directly, checks its SHA-256 against the value in the workflow, and unpacks it. It sets `SAKANA_BIN` to the executable. It does not run the Sakana Code installer or build Sakana Code from source.
 
@@ -550,9 +628,11 @@ For the official MCP server, the `e2e` job runs `npm install` without install sc
 
 The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_CONFIG_HOME`, and `XDG_CACHE_HOME`. They determine success from what the mock MCP server and model API receive. The exit code of `sakana` alone cannot establish success.
 
+**Step 3 so far.** `list` and `remove` are done. `sync` remains. The tests stop `remove` before its rename, after it, and after each deletion. They run two commands at the same time and cut a manifest at every byte. They also cover damaged and foreign folders, links at every level, and 200 tools. Two of the `e2e` tests cover a removal with the released Sakana Code. In one, a running process still calls a removed tool, and the next process no longer offers it. In the other, a process reads the manifests before a removal and the components after it. It skips the removed server and offers the others.
+
 | Planned step | Completion criteria |
 |---|---|
-| 3. `add`, `sync`, `list`, `remove` | Keep the check that each of the 35 definitions reaches the model as approved or is excluded for the reason the test specifies. Test interruption at every point in the write sequence, two concurrent commands, and a Sakana Code process that starts during a change. Test damaged and foreign folders. |
+| 3. `sync` | Keep the check that each of the 35 definitions reaches the model as approved or is excluded for the reason the test specifies. Test interruption at every point in the write sequence, two concurrent commands, and a Sakana Code process that starts during a change. Test damaged and foreign folders. |
 | 4. 0.1 | Provide builds for macOS and Linux on arm64 and x86_64, with static Linux binaries. Build and test the Wasm component first. Verify that the finished program writes those exact bytes. Provide `install.sh`, checksums, build attestation, and verification instructions in the README. Manually perform a search and a read on one server of each revision. Record the tool names and test date in the README. |
 | 5. Login | Establish how the program and the module can each obtain access without sharing a secret. See the open question below. |
 
@@ -590,7 +670,8 @@ If Sakana Code announces its own MCP support before step 4, stop and compare the
 | Distinguish five reports instead of returning only success or failure. | The model must avoid repeating a call that may have taken effect. |
 | Maintain a small protocol crate. | The module cannot use the HTTP client in the official SDK `rmcp`. Separate protocol implementations would differ. |
 | Use Rust. | The Sakana Code SDK for Go requires TinyGo. Its HTTP helper supports only GET. |
-| Recover a broken chat by moving the module folder out of `wasm_tools` and restarting Sakana Code. Step 3 will add `remove` for this operation. | The new process reads the remaining modules when it first needs tools (H2). |
+| Delete the whole folder in `remove`, even files that `sakana-mcp` did not write. | `add` creates the folder for `sakana-mcp` alone. If a file such as `.DS_Store` could stop `remove`, the folder would stay and stop the next `add`. |
+| Recover a broken chat with `remove` and a restart of Sakana Code. | The new process reads the remaining modules when it first needs tools (H2). |
 | Include the server name in tool names. | A full address would add bytes to every model request. |
 | Use `std` in the module. | It supplies the allocator. The component imports no file or socket operations. |
 | Provide `install.sh` for macOS in step 4. | This installation method requires no paid signing certificate. |

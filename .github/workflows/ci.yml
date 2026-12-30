@@ -57,6 +57,9 @@ jobs:
           test -x "$binary"
           echo "SAKANA_BIN=$binary" >> "$GITHUB_ENV"
       - run: cargo build --locked --release -p module --target wasm32-wasip2
+      - name: Test files, links, and locks on macOS
+        if: runner.os == 'macOS'
+        run: cargo test --locked -p cli --lib --test command
       - run: cargo test --locked -p cli --test e2e -- --ignored --test-threads=1
       # The last version that speaks only older revisions. The date pins its dependencies.
       - name: Start the official MCP server "everything" 1.0.0
