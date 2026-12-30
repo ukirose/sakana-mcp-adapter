@@ -85,7 +85,7 @@ fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
         return Err(missing());
     }
     let lock = lock(root, &stage).map_err(nothing_removed)?;
-    // Only now can no other command move the folder.
+    // With the lock, no other command can move the folder.
     if !exists(&path) {
         return Err(missing());
     }
