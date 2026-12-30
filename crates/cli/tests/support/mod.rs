@@ -39,21 +39,6 @@ impl Home {
         self.0.join(dir).join("ai.sakana.sakanacode")
     }
 
-    /// Sakana Code reads the modules in this folder before the ones in wasm_tools.
-    pub fn first_modules(&self) -> PathBuf {
-        self.0.join("first")
-    }
-
-    /// sakana-mcp in this home, for a test that starts it itself.
-    pub fn command(&self, args: &[&str]) -> Command {
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sakana-mcp"));
-        cmd.args(args)
-            .env_clear()
-            .env("HOME", &self.0)
-            .env("XDG_CONFIG_HOME", self.0.join("config"));
-        cmd
-    }
-
     fn run(&self, cmd: &mut Command, input: &str, base_url: &str) -> String {
         let stdout = self.0.join("stdout");
         let stderr = self.0.join("stderr");
@@ -102,6 +87,21 @@ impl Home {
             fs::read_to_string(self.0.join(".sakana/cli-log.txt")).unwrap_or_default()
         );
         text
+    }
+
+    /// Sakana Code reads the modules in this folder before the ones in wasm_tools.
+    pub fn first_modules(&self) -> PathBuf {
+        self.0.join("first")
+    }
+
+    /// sakana-mcp in this home, for a test that starts it itself.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sakana-mcp"));
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("XDG_CONFIG_HOME", self.0.join("config"));
+        cmd
     }
 
     pub fn add(&self, name: &str, url: &str, choice: &str) -> String {
