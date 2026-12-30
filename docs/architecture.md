@@ -42,7 +42,7 @@ Version 0.1 excludes servers that require login, servers that use stdio, HTTP+SS
 | H13 | The host looks for a native helper (`[[sidecar]]`) beside the executable or in `SAKANA_SIDECAR_DIR`. This setting applies to the entire program. | tools/sidecar_host.rs:132-151 |
 | H14 | The host runs tools without asking the user. No permission mode restricts a module's network access. `--deny-network` applies only to shell commands. | session.rs:1401-1449, docs/USER_GUIDE.md |
 | H15 | If a tool module fails to load, the host skips it and writes a line to `$SAKANA_HOME/cli-log.txt`. `sakana module list` and `check` do not recognize tool modules. | tools/wasm.rs:1037-1070 |
-| H16 | At startup, the host reads all manifests first and all components after that. It keeps each component in memory. **Run.** A process that is already running can still call a tool after the module folder is gone. | tools/wasm.rs:709-725, 991-1063 |
+| H16 | The host reads all manifests first and all components after that. It keeps each component in memory. **Run.** A process that is already running can still call a tool after the module folder is gone. | tools/wasm.rs:709-725, 991-1063 |
 
 ## 3. What servers do
 
@@ -566,7 +566,7 @@ The host prefixes each log entry with the module ID. The module records only the
 | Job | Where | What runs |
 |---|---|---|
 | `check` | Ubuntu 24.04 | `cargo fmt --check`, the release build of the Wasm component, Clippy for native targets and Wasm, the workspace library tests, and the `command` and `imports` tests. |
-| `e2e` | Ubuntu 24.04 on x86_64 and macOS 15 on arm64 | The release build of the Wasm component and the seven tests in `crates/cli/tests/e2e.rs`, one at a time, with the released Sakana Code 0.2.1. |
+| `e2e` | Ubuntu 24.04 on x86_64 and macOS 15 on arm64 | The release build of the Wasm component and the seven tests in `crates/cli/tests/e2e.rs`, one at a time, with the released Sakana Code 0.2.1. On macOS also the library tests of `cli` and the `command` tests, because file names, links, and locks differ there. |
 
 The `e2e` job downloads the Sakana Code release archive directly, checks its SHA-256 against the value in the workflow, and unpacks it. It sets `SAKANA_BIN` to the executable. It does not run the Sakana Code installer or build Sakana Code from source.
 
