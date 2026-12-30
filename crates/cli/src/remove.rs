@@ -75,26 +75,26 @@ fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
     check_name(name).map_err(nothing_removed)?;
     let path = root.join("wasm_tools").join(format!("mcp-{name}"));
     let stage = root.join(".sakana-mcp");
-    let check = || {
-        if !exists(&path) {
-            return Err(format!(
-                "{name} isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed."
-            ));
-        }
-        Folder::read(path.clone()).files.map_err(|reason| {
-            format!(
-                "Cannot remove {}. {reason} Nothing was removed. To remove it by hand, move the folder out of wasm_tools and restart Sakana Code.",
-                path.display()
-            )
-        })
+    let missing = || {
+        format!(
+            "{name} isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed."
+        )
     };
-    // A refusal before the lock creates no lock file. Leftovers need the lock in any case.
-    if !exists(&stage) {
-        check()?;
+    // Don't create the lock file for a wrong name.
+    if !exists(&path) && !exists(&stage) {
+        return Err(missing());
     }
     let lock = lock(root, &stage).map_err(nothing_removed)?;
-    // Another command can have changed the folder in the meantime.
-    let files = check()?;
+    // Only now can no other command move the folder.
+    if !exists(&path) {
+        return Err(missing());
+    }
+    let files = Folder::read(path.clone()).files.map_err(|reason| {
+        format!(
+            "Cannot remove {}. {reason} Nothing was removed. To remove it by hand, move the folder out of wasm_tools and restart Sakana Code.",
+            path.display()
+        )
+    })?;
     let mut steps = vec![Step::Move(path, stage.clone())];
     steps.extend(deletion(&stage, &files));
     Ok((lock, steps))
@@ -289,6 +289,14 @@ Until you restart, the agent may still use the removed tools.
     }
 
     #[test]
+    fn a_copied_configuration_can_lack_the_lock_file() {
+        let home = two_servers();
+        fs::remove_file(home.root().join("sakana-mcp.lock")).unwrap();
+        home.remove("docs").unwrap();
+        assert!(!home.folder("mcp-docs").exists());
+    }
+
+    #[test]
     fn an_unknown_file_in_the_staging_folder_is_kept() {
         let home = two_servers();
         fs::create_dir(stage(&home)).unwrap();
@@ -315,26 +323,30 @@ Until you restart, the agent may still use the removed tools.
     }
 
     #[test]
-    fn remove_waits_for_another_command_and_then_checks_the_folder() {
+    fn remove_decides_nothing_before_another_command_has_finished() {
         let home = two_servers();
+        home.add("other", json!([tool("a")]));
+        fs::write(home.folder("mcp-other/notes.txt"), "mine").unwrap();
         let path = home.root().join("sakana-mcp.lock");
         let lock = fs::File::options().write(true).open(path).unwrap();
         lock.lock().unwrap();
+        let home = &home;
         thread::scope(|scope| {
-            let docs = scope.spawn(|| home.remove("docs"));
-            let wiki = scope.spawn(|| home.remove("wiki"));
+            let removals = ["docs", "wiki", "other"].map(|name| scope.spawn(|| home.remove(name)));
             thread::sleep(Duration::from_millis(200));
-            assert!(!docs.is_finished() && !wiki.is_finished());
-            // The other command still changes both folders.
+            assert!(removals.iter().all(|removal| !removal.is_finished()));
+            // The command that holds the lock changes all three folders.
             fs::write(home.folder("mcp-docs/notes.txt"), "mine").unwrap();
             fs::remove_dir_all(home.folder("mcp-wiki")).unwrap();
+            fs::remove_file(home.folder("mcp-other/notes.txt")).unwrap();
             lock.unlock().unwrap();
-            let error = docs.join().unwrap().unwrap_err();
-            assert!(error.contains("notes.txt"), "{error}");
-            let error = wiki.join().unwrap().unwrap_err();
-            assert!(error.starts_with("wiki isn't installed."), "{error}");
+            let [docs, wiki, other] = removals.map(|removal| removal.join().unwrap());
+            assert!(docs.unwrap_err().contains("notes.txt"));
+            assert!(wiki.unwrap_err().starts_with("wiki isn't installed."));
+            other.unwrap();
         });
         assert_eq!(home.folder("mcp-docs").read_dir().unwrap().count(), 3);
+        assert!(!home.folder("mcp-other").exists());
     }
 
     #[test]

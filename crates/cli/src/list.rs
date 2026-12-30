@@ -41,7 +41,7 @@ pub(crate) fn list(root: &Path, mut out: impl Write) -> Result<()> {
 }
 
 fn describe(out: &mut String, folder: &Folder) {
-    let path = visible(&folder.path);
+    let path = escaped(&folder.path);
     match &folder.server {
         Ok(server) => {
             let version = mcp::line(&server.version);
@@ -66,8 +66,8 @@ fn describe(out: &mut String, folder: &Folder) {
     }
 }
 
-/// Show a path on one line that the user can copy. Invisible characters appear as codes.
-fn visible(path: &Path) -> String {
+/// A path on one line, so that the user can copy it. Invisible characters appear as codes.
+fn escaped(path: &Path) -> String {
     let mut text = String::new();
     for c in path.display().to_string().chars() {
         if mcp::visible(c) {

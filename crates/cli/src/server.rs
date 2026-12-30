@@ -508,7 +508,11 @@ All MCP definitions total 428 bytes and go to the model with every request.
             home.add(name, tools.clone());
         }
         let text = home.list();
-        assert_eq!(text.matches(" (written by sakana-mcp ").count(), 12);
+        let names: Vec<_> = text
+            .lines()
+            .filter_map(|line| Some(line.split_once(" (written by sakana-mcp ")?.0))
+            .collect();
+        assert!(names.len() == 12 && names.is_sorted(), "{text}");
         assert_eq!(text.matches("\n  mcp__").count(), 35);
         assert!(!text.contains("The folder"), "{text}");
         for name in data.keys() {
@@ -740,10 +744,10 @@ All MCP definitions total 428 bytes and go to the model with every request.
         for (name, what) in [
             ("notes.txt", "the file \"notes.txt\""),
             (".DS_Store", "the file \".DS_Store\""),
-            ("Manifest.toml", "the file \"Manifest.toml\""),
             ("mcp_tool-0123456789AB.wasm", "the file \"mcp_tool-"),
             ("mcp_tool-0123456789a.wasm", "the file \"mcp_tool-"),
             ("a/b", "the folder \"a\""),
+            ("a\u{2800}\n\u{202e}b", "the file \"a\\n\\u{202e}b\", which"),
             (
                 "mcp_tool-0123456789ab.wasm/b",
                 "the folder \"mcp_tool-0123456789ab.wasm\"",
@@ -824,7 +828,7 @@ All MCP definitions total 428 bytes and go to the model with every request.
     #[test]
     fn a_broken_link_is_named() {
         let home = Home::new();
-        fs::create_dir_all(home.folder("")).unwrap();
+        home.add("wiki", json!([tool("read")]));
         std::os::unix::fs::symlink(home.0.join("nowhere"), home.folder("mcp-docs")).unwrap();
         let text = home.list();
         assert!(
@@ -870,6 +874,9 @@ All MCP definitions total 428 bytes and go to the model with every request.
         for name in [format!("a{hidden}b"), "a\nwiki".into(), "x".repeat(200)] {
             home.module(&name, "");
         }
+        let later = json!({"version":format!("9{hidden}\nwiki"),
+            "parameters":{"format":2,"written_by":"sakana-mcp"}});
+        home.module("mcp-later", &toml::to_string(&later).unwrap());
         let text = home.list();
         assert!(text.chars().all(|c| c == '\n' || mcp::visible(c)), "{text}");
         assert!(!text.contains("\nwiki"), "{text}");
