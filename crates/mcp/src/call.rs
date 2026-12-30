@@ -178,7 +178,7 @@ mod tests {
     impl Http for Server {
         type Body = Stream;
         fn send(&self, req: &Request<'_>) -> Result<Reply<Self::Body>, Broken> {
-            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
             assert_eq!(body["params"]["name"], "remote");
             assert_eq!(
                 body["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"],
@@ -189,6 +189,7 @@ mod tests {
                 status: self.0,
                 location: None,
                 content_type: self.1.into(),
+                session_id: None,
                 body: Stream(
                     std::io::Cursor::new(self.2.as_bytes().to_vec()),
                     !self.1.is_empty(),
@@ -200,6 +201,7 @@ mod tests {
         call(
             &server,
             &"https://example.org/".parse().unwrap(),
+            Link::Current,
             "remote",
             &Map::new(),
         )
@@ -236,8 +238,8 @@ mod tests {
         let mut args = Map::new();
         args.insert("large".into(), Value::String("x".repeat(MAX_BYTES)));
         assert!(matches!(
-            call(&server, &at, "remote", &args),
-            Report::NotSent(_)
+            call(&server, &at, Link::Current, "remote", &args),
+            Report::NotSent { .. }
         ));
         let text = json!({"jsonrpc":"2.0","id":1,"result":{"resultType":"complete","content":[]}})
             .to_string();

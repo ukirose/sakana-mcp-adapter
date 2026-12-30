@@ -1,0 +1,859 @@
+//! What MCP 2025-03-26 to 2025-11-25 needs around a request: a handshake and sessions.
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Broken, Content, Found, Http, MAX_BYTES, Reply, Report, Request, call, discover};
+    use serde_json::{Map, Value, json};
+    use std::{
+        cell::RefCell,
+        io::{self, Cursor, Read},
+        rc::Rc,
+    };
+
+    const JSON: &str = "application/json";
+    const SSE: &str = "text/event-stream";
+
+    type Seen = Rc<RefCell<Vec<(&'static str, Value)>>>;
+
+    /// Returns single bytes. The bytes from `gate` on exist only after an answer to `ping`.
+    struct Body {
+        data: Cursor<Vec<u8>>,
+        gate: u64,
+        lost: bool,
+        seen: Seen,
+    }
+    impl Read for Body {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            if self.data.position() >= self.gate {
+                assert!(self.seen.borrow().iter().any(|(name, _)| *name == "ping"));
+            }
+            let n = buf.len().min(1);
+            match self.data.read(&mut buf[..n])? {
+                0 if self.lost => Err(io::Error::other("connection lost")),
+                n => Ok(n),
+            }
+        }
+    }
+
+    type Answer = Result<(u16, &'static str, Vec<u8>), Broken>;
+
+    /// An older server that works. `on` and `fail` replace its next answer to one request.
+    struct Server {
+        revision: &'static str,
+        session: Option<String>,
+        answers: RefCell<Vec<(&'static str, Answer)>>,
+        gate: u64,
+        lost: bool,
+        seen: Seen,
+    }
+
+    impl Server {
+        fn new(revision: &'static str, session: Option<&str>) -> Self {
+            Self {
+                revision,
+                session: session.map(Into::into),
+                answers: RefCell::default(),
+                gate: u64::MAX,
+                lost: false,
+                seen: Seen::default(),
+            }
+        }
+        fn on(
+            self,
+            name: &'static str,
+            status: u16,
+            kind: &'static str,
+            body: impl Into<Vec<u8>>,
+        ) -> Self {
+            let answer = Ok((status, kind, body.into()));
+            self.answers.borrow_mut().push((name, answer));
+            self
+        }
+        fn fail(self, name: &'static str, broken: Broken) -> Self {
+            self.answers.borrow_mut().push((name, Err(broken)));
+            self
+        }
+        fn discover(&self) -> Result<Found, String> {
+            discover(self, &"https://example.org".parse().unwrap())
+        }
+        fn call(&self, end_session: bool) -> Report {
+            let arguments = Map::from_iter([("q".into(), json!("fish"))]);
+            let at = "https://example.org".parse().unwrap();
+            let link = Link::Older { end_session };
+            call(self, &at, link, "lookup", &arguments)
+        }
+        /// The requests since the last time, in order.
+        fn names(&self) -> Vec<&'static str> {
+            let seen = self.seen.borrow_mut().split_off(0);
+            seen.into_iter().map(|(name, _)| name).collect()
+        }
+    }
+
+    impl Http for Server {
+        type Body = Body;
+        fn send(&self, req: &Request<'_>) -> Result<Reply<Body>, Broken> {
+            let all = |key: &str| {
+                let found = req.headers.iter().filter(|(k, _)| *k == key);
+                found.map(|(_, v)| v.as_str()).collect::<Vec<_>>()
+            };
+            let version = all("mcp-protocol-version");
+            let name = match req.name {
+                "tools/list" if version == ["2026-07-28"] => "probe",
+                name => name,
+            };
+            if name != "probe" {
+                let first = name == "initialize";
+                let id = self.session.as_deref().filter(|s| !first && !s.is_empty());
+                assert_eq!(all("mcp-session-id"), Vec::from_iter(id));
+                // Nobody has agreed on a revision before `notifications/initialized`.
+                let seen = self.seen.borrow();
+                let ready = seen
+                    .iter()
+                    .rposition(|(n, _)| *n == "notifications/initialized");
+                let early = seen.iter().rposition(|(n, _)| *n == "initialize") >= ready
+                    && name != "notifications/initialized";
+                let agreed = Some(self.revision).filter(|_| !first && !early);
+                assert_eq!(version, Vec::from_iter(agreed));
+                assert!(all("mcp-method").is_empty() && all("mcp-name").is_empty());
+            }
+            let length = req.body.as_ref().map(|b| b.len().to_string());
+            assert_eq!(all("content-length"), Vec::from_iter(length.as_deref()));
+            let message: Value = req
+                .body
+                .as_ref()
+                .map_or(Value::Null, |b| serde_json::from_slice(b).unwrap());
+            let result = |value: Value| {
+                let id = &message["id"];
+                json!({"jsonrpc":"2.0","id":id,"result":value}).to_string()
+            };
+            let mut answers = self.answers.borrow_mut();
+            let scripted = answers.iter().position(|(n, _)| *n == name);
+            let answer = match (scripted, name) {
+                (Some(i), _) => answers.remove(i).1,
+                (_, "probe") => Ok((400, "", refusal("Bad Request: Server not initialized"))),
+                (_, "initialize") => {
+                    let value =
+                        json!({"protocolVersion":self.revision,"capabilities":{"tools":{}}});
+                    let event = format!("event: message\ndata: {}\n\n", result(value));
+                    Ok((200, SSE, event.into()))
+                }
+                (_, "tools/list") => {
+                    let value = json!({"tools":[{"name":"lookup"}]});
+                    Ok((200, JSON, result(value).into()))
+                }
+                (_, "tools/call") => {
+                    let value = json!({"content":[{"type":"text","text":"found"}]});
+                    Ok((200, JSON, result(value).into()))
+                }
+                (_, "DELETE") => Ok((200, "", vec![])),
+                _ => Ok((202, "", vec![])),
+            };
+            self.seen.borrow_mut().push((name, message));
+            let (status, content_type, body) = answer?;
+            Ok(Reply {
+                status,
+                location: None,
+                content_type: content_type.into(),
+                session_id: self.session.clone().filter(|_| name == "initialize"),
+                body: Body {
+                    data: Cursor::new(body),
+                    gate: self.gate,
+                    lost: self.lost,
+                    seen: self.seen.clone(),
+                },
+            })
+        }
+    }
+
+    fn refusal(message: &str) -> Vec<u8> {
+        json!({"jsonrpc":"2.0","error":{"code":-32000,"message":message},"id":null})
+            .to_string()
+            .into()
+    }
+
+    fn found() -> Report {
+        Report::Done {
+            is_error: false,
+            content: vec![Content::Text("found".into())],
+            structured: None,
+        }
+    }
+
+    // The answers of public servers on 2026-12-30, shortened.
+    #[test]
+    fn recorded_servers_work_in_add_and_in_a_call() {
+        let versions = refusal(
+            "Bad Request: Unsupported protocol version: 2026-07-28 (supported versions: 2025-11-25, 2025-06-18, 2025-03-26)",
+        );
+        let session = refusal("Bad Request: Mcp-Session-Id header is required");
+        let method = refusal("Method not allowed");
+        let list = br#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"stale"}]}}"#.to_vec();
+        for (server, probe, revision, id, ready, delete, end_session) in [
+            (
+                "grep-app",
+                (400, "", &versions),
+                "2025-06-18",
+                None,
+                "",
+                None,
+                false,
+            ),
+            (
+                "astro-docs",
+                (400, "text/plain", &versions),
+                "2025-06-18",
+                None,
+                "",
+                None,
+                false,
+            ),
+            (
+                "gitmcp",
+                (400, "text/plain", &session),
+                "2025-03-26",
+                Some("9f"),
+                "",
+                Some((405, "text/plain", method.clone())),
+                false,
+            ),
+            (
+                "exa",
+                (400, JSON, &versions),
+                "2025-11-25",
+                Some("9f"),
+                "",
+                Some((405, JSON, method.clone())),
+                false,
+            ),
+            (
+                "aws-knowledge",
+                (200, JSON, &list),
+                "2025-03-26",
+                Some("9f"),
+                "",
+                Some((200, "", vec![])),
+                true,
+            ),
+            (
+                "google-dev",
+                (200, JSON, &list),
+                "2025-11-25",
+                None,
+                "",
+                None,
+                false,
+            ),
+            // These two also support the current revision. Only their handshake is recorded.
+            (
+                "huggingface",
+                (400, JSON, &versions),
+                "2025-06-18",
+                Some("9f"),
+                "null",
+                Some((200, JSON, br#"{"deleted":true}"#.to_vec())),
+                true,
+            ),
+            (
+                "ms-learn",
+                (400, JSON, &versions),
+                "2025-06-18",
+                Some("9f"),
+                "",
+                Some((405, "", vec![])),
+                false,
+            ),
+        ] {
+            let mut mock = Server::new(revision, id)
+                .on("probe", probe.0, probe.1, probe.2.clone())
+                .on("notifications/initialized", 202, "", ready);
+            let mut names = vec![
+                "probe",
+                "initialize",
+                "notifications/initialized",
+                "tools/list",
+            ];
+            if let Some((status, kind, body)) = delete {
+                mock = mock.on("DELETE", status, kind, body);
+                names.push("DELETE");
+            }
+            let got = mock.discover().unwrap();
+            assert_eq!(got.revision, revision, "{server}");
+            assert_eq!(got.link, Link::Older { end_session }, "{server}");
+            assert_eq!(got.tools.len(), 1, "{server}");
+            assert_eq!(got.tools[0].name, "lookup", "{server}");
+            assert_eq!(mock.names(), names, "{server}");
+
+            assert_eq!(mock.call(end_session), found(), "{server}");
+            let mut names = vec!["initialize", "notifications/initialized", "tools/call"];
+            names.extend(end_session.then_some("DELETE"));
+            assert_eq!(mock.names(), names, "{server}");
+        }
+    }
+
+    #[test]
+    fn only_the_call_carries_arguments() {
+        let server = Server::new("2025-06-18", Some("s-1"));
+        server.discover().unwrap();
+        assert_eq!(server.call(true), found());
+        let version = env!("CARGO_PKG_VERSION");
+        let initialize = json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{
+            "protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"sakana-mcp","version":version}}});
+        let ready = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
+        assert_eq!(
+            server.seen.borrow()[1..],
+            [
+                ("initialize", initialize.clone()),
+                ("notifications/initialized", ready.clone()),
+                (
+                    "tools/list",
+                    json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}})
+                ),
+                ("DELETE", Value::Null),
+                ("initialize", initialize),
+                ("notifications/initialized", ready),
+                (
+                    "tools/call",
+                    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                        "name":"lookup","arguments":{"q":"fish"}}})
+                ),
+                ("DELETE", Value::Null),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_server_chooses_among_three_revisions() {
+        for revision in ["2025-11-25", "2025-06-18", "2025-03-26"] {
+            let server = Server::new(revision, None);
+            assert_eq!(server.discover().unwrap().revision, revision);
+            assert_eq!(server.call(false), found());
+        }
+        let tools = json!({"tools":{}});
+        let version = "initialize: the server didn't offer a supported version of MCP";
+        let missing = "initialize: the server doesn't offer tools";
+        for (result, reason) in [
+            (
+                json!({"protocolVersion":"2026-07-28","capabilities":tools}),
+                version,
+            ),
+            (
+                json!({"protocolVersion":"2024-11-05","capabilities":tools}),
+                version,
+            ),
+            (
+                json!({"protocolVersion":"2025-06-18 ","capabilities":tools}),
+                version,
+            ),
+            (
+                json!({"protocolVersion":["2025-06-18"],"capabilities":tools}),
+                version,
+            ),
+            (json!({"content":[],"tools":[{"name":"lookup"}]}), version),
+            (json!({"protocolVersion":"2025-06-18"}), missing),
+            (
+                json!({"protocolVersion":"2025-06-18","capabilities":{}}),
+                missing,
+            ),
+            (
+                json!({"protocolVersion":"2025-06-18","capabilities":{"tools":null}}),
+                missing,
+            ),
+        ] {
+            // The answer to the first list would do, but nobody agreed on its revision.
+            let list = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"lookup"}]}}"#;
+            let body = json!({"jsonrpc":"2.0","id":0,"result":result}).to_string();
+            let server = Server::new("2025-06-18", None)
+                .on("probe", 200, JSON, list)
+                .on("initialize", 200, JSON, body.clone())
+                .on("initialize", 200, JSON, body);
+            assert_eq!(
+                server.discover().unwrap_err(),
+                format!("The handshake for older versions of MCP failed. {reason}.")
+            );
+            assert_eq!(server.names(), ["probe", "initialize"]);
+            assert_eq!(server.call(true), not_sent(reason, None));
+            assert_eq!(server.names(), ["initialize"]);
+        }
+    }
+
+    fn not_sent(reason: &str, message: Option<&str>) -> Report {
+        Report::NotSent {
+            reason: reason.into(),
+            message: message.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_session_ends_even_if_the_handshake_fails() {
+        for (name, body) in [
+            ("initialize", r#"{"jsonrpc":"2.0","id":0,"result":{}}"#),
+            ("notifications/initialized", ""),
+        ] {
+            let status = if name == "initialize" { 200 } else { 500 };
+            let server = Server::new("2025-06-18", Some("s-1"))
+                .on(name, status, JSON, body)
+                .on(name, status, JSON, body);
+            assert!(server.discover().is_err());
+            assert_eq!(server.names().last(), Some(&"DELETE"));
+            assert!(matches!(server.call(true), Report::NotSent { .. }));
+            let names = server.names();
+            assert_eq!(names.last(), Some(&"DELETE"));
+            assert!(!names.contains(&"tools/call"));
+        }
+    }
+
+    #[test]
+    fn session_ids_are_visible_ascii_of_limited_length() {
+        let longest = "x".repeat(4096);
+        for (id, used) in [("", false), ("!~", true), (longest.as_str(), true)] {
+            let server = Server::new("2025-06-18", Some(id));
+            let link = server.discover().unwrap().link;
+            assert_eq!(link, Link::Older { end_session: used });
+            assert_eq!(server.names().last() == Some(&"DELETE"), used);
+            assert_eq!(server.call(true), found());
+            assert_eq!(server.names().last() == Some(&"DELETE"), used);
+        }
+        let long = "x".repeat(4097);
+        for id in [
+            " ",
+            "a b",
+            "a\tb",
+            "a\r\nx: y",
+            "\u{7f}",
+            "\u{e9}",
+            "\u{fffd}",
+            &long,
+        ] {
+            let server = Server::new("2025-06-18", Some(id));
+            let reason = "initialize: the server sent an invalid session ID";
+            assert!(
+                server
+                    .discover()
+                    .unwrap_err()
+                    .ends_with(&format!("{reason}."))
+            );
+            assert_eq!(server.names(), ["probe", "initialize"]);
+            assert_eq!(server.call(true), not_sent(reason, None));
+            assert_eq!(server.names(), ["initialize"]);
+        }
+    }
+
+    #[test]
+    fn a_failed_handshake_never_sends_the_call() {
+        let fault = r#"{"jsonrpc":"2.0","id":0,"error":{"code":-32602,"message":"details"}}"#;
+        let login = "HTTP 401, this tool requires login, which this version doesn't support";
+        for (name, status, kind, body, reason, message) in [
+            (
+                "initialize",
+                200,
+                JSON,
+                fault,
+                "JSON-RPC error -32602",
+                Some("details"),
+            ),
+            ("initialize", 200, JSON, "{", "invalid JSON response", None),
+            (
+                "initialize",
+                200,
+                JSON,
+                "[]",
+                "no matching JSON-RPC response",
+                None,
+            ),
+            (
+                "initialize",
+                200,
+                SSE,
+                ": hi\n\n",
+                "no matching JSON-RPC response",
+                None,
+            ),
+            ("initialize", 202, "", "", "HTTP 202", None),
+            (
+                "initialize",
+                307,
+                "",
+                "",
+                "HTTP 307 redirect was not followed",
+                None,
+            ),
+            ("initialize", 400, JSON, fault, "HTTP 400", Some("details")),
+            ("initialize", 401, "", "", login, None),
+            ("initialize", 408, "", "", "HTTP 408", None),
+            ("initialize", 500, JSON, fault, "HTTP 500", Some("details")),
+            (
+                "notifications/initialized",
+                302,
+                "",
+                "",
+                "HTTP 302 redirect was not followed",
+                None,
+            ),
+            (
+                "notifications/initialized",
+                400,
+                "",
+                fault,
+                "HTTP 400",
+                Some("details"),
+            ),
+            (
+                "notifications/initialized",
+                503,
+                "",
+                "<p>",
+                "HTTP 503",
+                None,
+            ),
+        ] {
+            let server = Server::new("2025-06-18", None).on(name, status, kind, body);
+            let reason = format!("{name}: {reason}");
+            assert_eq!(server.call(true), not_sent(&reason, message));
+            assert_eq!(server.names().last(), Some(&name));
+        }
+        for name in ["initialize", "notifications/initialized"] {
+            for broken in [
+                Broken::NotSent("no route".into()),
+                Broken::Unknown("no route".into()),
+            ] {
+                let server = Server::new("2025-06-18", None).fail(name, broken);
+                let reason = format!("{name}: no route");
+                assert_eq!(server.call(true), not_sent(&reason, None));
+                assert_eq!(server.names().last(), Some(&name));
+            }
+        }
+        for status in [200, 202, 204, 299] {
+            let name = "notifications/initialized";
+            let server = Server::new("2025-06-18", None).on(name, status, JSON, "{");
+            assert_eq!(server.call(true), found());
+        }
+    }
+
+    #[test]
+    fn a_large_request_stops_before_the_handshake() {
+        let server = Server::new("2025-06-18", None);
+        let at = "https://example.org".parse().unwrap();
+        let link = Link::Older { end_session: true };
+        let mut arguments = Map::new();
+        arguments.insert("q".into(), json!("x".repeat(MAX_BYTES)));
+        assert_eq!(
+            call(&server, &at, link, "lookup", &arguments),
+            not_sent("request exceeds 1 MiB", None)
+        );
+        assert!(server.names().is_empty());
+    }
+
+    #[test]
+    fn the_transport_decides_whether_the_call_left() {
+        // The handshake can use up the whole deadline.
+        let late = Broken::NotSent("timed out after 2 s".into());
+        let server = Server::new("2025-06-18", Some("s-1")).fail("tools/call", late);
+        assert_eq!(server.call(false), not_sent("timed out after 2 s", None));
+        let lost = Broken::Unknown("connection lost".into());
+        let server = Server::new("2025-06-18", Some("s-1")).fail("tools/call", lost);
+        assert_eq!(
+            server.call(false),
+            Report::Unknown {
+                reason: "connection lost".into(),
+                message: None
+            }
+        );
+        assert_eq!(
+            server.names(),
+            ["initialize", "notifications/initialized", "tools/call"]
+        );
+    }
+
+    #[test]
+    fn a_lost_session_is_a_refusal_without_a_second_try() {
+        let body =
+            r#"{"jsonrpc":"2.0","error":{"code":-32001,"message":"Session not found"},"id":null}"#;
+        for (session, reason) in [
+            (Some("s-1"), "HTTP 404, the server ended the session"),
+            (None, "HTTP 404, not found. Check the MCP server address"),
+        ] {
+            let server = Server::new("2025-06-18", session).on("tools/call", 404, JSON, body);
+            assert_eq!(
+                server.call(false),
+                Report::Refused {
+                    reason: reason.into(),
+                    message: Some("Session not found".into())
+                }
+            );
+            assert_eq!(
+                server.names(),
+                ["initialize", "notifications/initialized", "tools/call"]
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_confirmed_delete_sets_end_session() {
+        for status in [200, 202, 204, 302, 400, 404, 405, 500] {
+            let server = Server::new("2025-11-25", Some("s-1")).on("DELETE", status, "", "{");
+            let link = server.discover().unwrap().link;
+            let end_session = status < 300;
+            assert_eq!(link, Link::Older { end_session }, "{status}");
+        }
+        for broken in [
+            Broken::NotSent("late".into()),
+            Broken::Unknown("late".into()),
+        ] {
+            let server = Server::new("2025-11-25", Some("s-1")).fail("DELETE", broken);
+            let link = server.discover().unwrap().link;
+            assert_eq!(link, Link::Older { end_session: false });
+        }
+    }
+
+    #[test]
+    fn delete_never_changes_the_report() {
+        let failed = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32603,"message":"details"}}"#;
+        let unknown = Report::Unknown {
+            reason: "the server returned JSON-RPC error -32603".into(),
+            message: Some("details".into()),
+        };
+        for status in [200, 202, 302, 401, 404, 405, 500] {
+            let server = Server::new("2025-11-25", Some("s-1"))
+                .on("DELETE", status, JSON, failed)
+                .on("DELETE", status, JSON, failed);
+            assert_eq!(server.call(true), found());
+            let server = server.on("tools/call", 200, JSON, failed);
+            assert_eq!(server.call(true), unknown);
+            assert_eq!(server.names().last(), Some(&"DELETE"));
+        }
+        let lost = Broken::Unknown("connection lost".into());
+        let server = Server::new("2025-11-25", Some("s-1")).fail("DELETE", lost);
+        assert_eq!(server.call(true), found());
+    }
+
+    #[test]
+    fn an_older_result_has_no_result_type() {
+        for (value, valid) in [
+            (json!({"content":[]}), true),
+            (json!({"content":[],"resultType":"later"}), true),
+            (json!({"resultType":"input_required"}), false),
+        ] {
+            let body = json!({"jsonrpc":"2.0","id":1,"result":value}).to_string();
+            let server = Server::new("2025-11-25", None).on("tools/call", 200, JSON, body);
+            let report = server.call(false);
+            assert_eq!(matches!(report, Report::Done { .. }), valid, "{report:?}");
+            assert_eq!(matches!(report, Report::Unknown { .. }), !valid);
+        }
+    }
+
+    #[test]
+    fn a_ping_gets_its_answer_before_the_response() {
+        let response =
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"found"}]}}"#;
+        for id in [
+            json!("p-1"),
+            json!(""),
+            json!(0),
+            json!(1),
+            json!(-7),
+            json!(u64::MAX),
+        ] {
+            let ping = json!({"jsonrpc":"2.0","id":id,"method":"ping"}).to_string();
+            for (kind, first, rest) in [
+                (
+                    SSE,
+                    format!("data: {ping}\n\n"),
+                    format!("data: {response}\n\n"),
+                ),
+                (SSE, String::new(), format!("data: [{ping},{response}]\n\n")),
+                (JSON, String::new(), format!("[{ping},{response}]")),
+            ] {
+                let body = format!("{first}{rest}");
+                let mut server =
+                    Server::new("2025-03-26", Some("s-1")).on("tools/call", 200, kind, body);
+                if !first.is_empty() {
+                    server.gate = first.len() as u64;
+                }
+                assert_eq!(server.call(true), found());
+                let seen = server.seen.borrow();
+                let answer = json!({"jsonrpc":"2.0","id":id,"result":{}});
+                assert_eq!(seen[2].0, "tools/call");
+                assert_eq!(seen[3..], [("ping", answer), ("DELETE", Value::Null)]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_ping_during_the_handshake_or_the_list_gets_an_answer() {
+        let ping = "data: {\"jsonrpc\":\"2.0\",\"id\":\"p-1\",\"method\":\"ping\"}\n\n";
+        let hello = r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#;
+        let list = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
+        let mut server = Server::new("2025-06-18", Some("s-1"))
+            .on("initialize", 200, SSE, format!("{ping}data: {hello}\n\n"))
+            .on("tools/list", 200, SSE, format!("{ping}data: {list}\n\n"));
+        server.gate = ping.len() as u64;
+        assert!(server.discover().unwrap().tools.is_empty());
+        assert_eq!(
+            server.names(),
+            [
+                "probe",
+                "initialize",
+                "ping",
+                "notifications/initialized",
+                "tools/list",
+                "ping",
+                "DELETE"
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_but_a_ping_request_gets_an_answer() {
+        let response =
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"found"}]}}"#;
+        let mut body = String::from("event: ping\ndata: ping\n\n");
+        for message in [
+            r#"{"jsonrpc":"2.0","method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":{"a":1},"method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"Ping"}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"sampling/createMessage","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"elicitation/create","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"roots/list"}"#,
+            response,
+            r#"{"jsonrpc":"2.0","id":7,"method":"ping"}"#,
+        ] {
+            body += &format!("data: {message}\n\n");
+        }
+        let server = Server::new("2025-06-18", None).on("tools/call", 200, SSE, body);
+        assert_eq!(server.call(true), found());
+        assert_eq!(
+            server.names(),
+            ["initialize", "notifications/initialized", "tools/call"]
+        );
+    }
+
+    #[test]
+    fn a_failed_answer_to_a_ping_changes_nothing() {
+        let body = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"found\"}]}}\n\n";
+        for status in [200, 302, 400, 404, 500] {
+            let server = Server::new("2025-06-18", None)
+                .on("tools/call", 200, SSE, body)
+                .on("ping", status, JSON, "{");
+            assert_eq!(server.call(true), found());
+        }
+        let server = Server::new("2025-06-18", None)
+            .on("tools/call", 200, SSE, body)
+            .fail("ping", Broken::Unknown("connection lost".into()));
+        assert_eq!(server.call(true), found());
+    }
+
+    #[test]
+    fn a_stream_cut_at_any_byte_is_never_a_result() {
+        let hello = "event: message\nid: 1\ndata: {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}}}}\n\n";
+        let result = "id: 1\ndata: \n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"\u{9b5a}\",\"method\":\"ping\"}\n\nevent: message\ndata: [{\"jsonrpc\":\"2.0\",\ndata: \"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\u{9b5a}\"}]}}]\n\n";
+        for lost in [false, true] {
+            for n in 0..=hello.len() {
+                let body = &hello.as_bytes()[..n];
+                let mut server = Server::new("2025-06-18", None).on("initialize", 200, SSE, body);
+                server.lost = lost;
+                let report = server.call(true);
+                let left = server.names().contains(&"tools/call");
+                assert_eq!(left, n == hello.len());
+                assert_eq!(matches!(report, Report::NotSent { .. }), !left);
+            }
+            for n in 0..=result.len() {
+                let body = &result.as_bytes()[..n];
+                let mut server = Server::new("2025-06-18", None).on("tools/call", 200, SSE, body);
+                server.lost = lost;
+                let report = server.call(true);
+                let done = matches!(report, Report::Done { .. });
+                assert_eq!(done, n == result.len());
+                assert_eq!(matches!(report, Report::Unknown { .. }), !done);
+                let names = server.names();
+                assert_eq!(names.iter().filter(|n| **n == "tools/call").count(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn a_mebibyte_of_the_smallest_elements_is_no_response() {
+        let list = |item: &str| {
+            let items = vec![item; MAX_BYTES / (item.len() + 1) - 1];
+            format!("[{}]", items.join(","))
+        };
+        let deep = format!("{}{}", "[".repeat(100), "]".repeat(100));
+        let objects = format!("{}0{}", "{\"\":".repeat(100), "}".repeat(100));
+        for (kind, body) in [
+            (JSON, list("0")),
+            (JSON, list("[]")),
+            (JSON, list("{}")),
+            (JSON, list(&deep)),
+            (JSON, list(&objects)),
+            (SSE, "\n".repeat(MAX_BYTES)),
+            (SSE, "data\n\n".repeat(MAX_BYTES / 6)),
+            (SSE, "data:0\n\n".repeat(MAX_BYTES / 8)),
+        ] {
+            assert!(body.len() > MAX_BYTES - 1000 && body.len() <= MAX_BYTES);
+            let server = Server::new("2025-03-26", None).on("initialize", 200, kind, body.clone());
+            let reason = "initialize: no matching JSON-RPC response";
+            assert_eq!(server.call(true), not_sent(reason, None));
+            let server = Server::new("2025-03-26", None).on("tools/call", 200, kind, body);
+            assert_eq!(
+                server.call(true),
+                Report::Unknown {
+                    reason: "HTTP 200, no matching JSON-RPC response".into(),
+                    message: None
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_older_list_can_have_pages() {
+        let page = |id: u32, name: &str, more: Value| {
+            let mut result = json!({"tools":[{"name":name}]});
+            if !more.is_null() {
+                result["nextCursor"] = more;
+            }
+            json!({"jsonrpc":"2.0","id":id,"result":result}).to_string()
+        };
+        let server = Server::new("2025-06-18", Some("s-1"))
+            .on("tools/list", 200, JSON, page(1, "a", json!("")))
+            .on("tools/list", 200, JSON, page(2, "b", Value::Null));
+        let names: Vec<_> = server
+            .discover()
+            .unwrap()
+            .tools
+            .into_iter()
+            .map(|t| t.name)
+            .collect();
+        assert_eq!(names, ["a", "b"]);
+        let second = server.seen.borrow()[4].1.clone();
+        assert_eq!(
+            second,
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list","params":{"cursor":""}})
+        );
+
+        // A failed page ends the session, but not with a second handshake.
+        for (status, body) in [
+            (200, page(2, "a", Value::Null)),
+            (400, String::from_utf8(refusal("cursor expired")).unwrap()),
+            (400, String::new()),
+        ] {
+            let server = Server::new("2025-06-18", Some("s-1"))
+                .on("tools/list", 200, JSON, page(1, "a", json!("")))
+                .on("tools/list", status, JSON, body);
+            assert!(server.discover().is_err());
+            assert_eq!(
+                server.names(),
+                [
+                    "probe",
+                    "initialize",
+                    "notifications/initialized",
+                    "tools/list",
+                    "tools/list",
+                    "DELETE"
+                ]
+            );
+        }
+    }
+}

@@ -184,7 +184,10 @@ mod tests {
     impl Http for Pages {
         type Body = std::io::Cursor<Vec<u8>>;
         fn send(&self, req: &Request<'_>) -> Result<Reply<Self::Body>, Broken> {
-            let body: Value = serde_json::from_slice(&req.body).unwrap();
+            if req.name != "tools/list" {
+                return Err(Broken::NotSent("offline".into()));
+            }
+            let body: Value = serde_json::from_slice(req.body.as_ref().unwrap()).unwrap();
             assert_eq!(body["method"], "tools/list");
             assert!(!req.headers.iter().any(|(k, _)| *k == "mcp-name"));
             if body["id"] == 1 {
@@ -201,17 +204,22 @@ mod tests {
                 status: self.0,
                 location: None,
                 content_type: "text/plain".into(),
+                session_id: None,
                 body: std::io::Cursor::new(value.to_string().into_bytes()),
             })
         }
     }
 
-    fn list(status: u16, pages: Vec<Value>) -> Result<Vec<Tool>, Error> {
-        discover(
+    fn list(status: u16, pages: Vec<Value>) -> Result<Vec<Tool>, String> {
+        let found = discover(
             &Pages(status, RefCell::new(pages.into_iter())),
             &"https://example.org".parse().unwrap(),
-        )
+        )?;
+        assert_eq!((found.revision, found.link), ("2026-07-28", Link::Current));
+        Ok(found.tools)
     }
+
+    const HANDSHAKE: &str = "The handshake for older versions of MCP failed. initialize: offline.";
 
     #[test]
     fn empty_cursor_is_a_page_and_duplicates_fail_the_whole_list() {
@@ -220,7 +228,7 @@ mod tests {
         let last = |name| json!({"result":{"resultType":"complete","tools":[{"name":name}]}});
         assert_eq!(list(200, vec![first.clone(), last("b")]).unwrap().len(), 2);
         assert_eq!(
-            list(200, vec![first, last("a")]).unwrap_err().to_string(),
+            list(200, vec![first, last("a")]).unwrap_err(),
             r#"The server listed the tool "a" more than once."#
         );
         assert!(
@@ -249,12 +257,7 @@ mod tests {
                 "The server returned an incomplete tool list.",
             ),
         ] {
-            assert_eq!(
-                list(200, vec![first.clone(), second])
-                    .unwrap_err()
-                    .to_string(),
-                reason
-            );
+            assert_eq!(list(200, vec![first.clone(), second]).unwrap_err(), reason);
         }
     }
 
@@ -264,20 +267,26 @@ mod tests {
         for (status, value) in [
             (200, json!({"result":{"tools":[]}})),
             (200, error(-32022, json!(["2025-11-25"]))),
+            (400, error(-32022, json!(["2026-07-28", "2025-03-26"]))),
+            (200, error(-32000, json!(null))),
+            (400, error(-32601, json!(null))),
+            (400, json!({"result":{"resultType":"complete","tools":[]}})),
+            (400, json!({"message":"no session"})),
         ] {
-            assert_eq!(list(status, vec![value]).unwrap_err(), Error::Older);
+            let reason = list(status, vec![value]).unwrap_err();
+            assert!(reason.ends_with(HANDSHAKE), "{status} {reason}");
         }
-        for status in [301, 401, 403, 404, 405, 429, 500] {
-            assert!(matches!(
-                list(status, vec![error(-32000, json!([]))]),
-                Err(Error::Failed(_))
-            ));
+        for status in [202, 301, 401, 403, 404, 405, 422, 429, 500] {
+            for value in [error(-32000, json!([])), json!({"result":{"tools":[]}})] {
+                let reason = list(status, vec![value]).unwrap_err();
+                assert!(!reason.contains("handshake"), "{status} {reason}");
+            }
         }
-        for code in [-32020, -32021, -32022] {
-            assert!(matches!(
-                list(400, vec![error(code, json!(["unknown"]))]),
-                Err(Error::Failed(_))
-            ));
+        for code in [-32020, -32021, -32022, -32603] {
+            for status in [200, 400] {
+                let reason = list(status, vec![error(code, json!(["unknown"]))]).unwrap_err();
+                assert!(!reason.contains("handshake"), "{code} {reason}");
+            }
         }
     }
 
@@ -286,26 +295,27 @@ mod tests {
         for (status, code, hint) in [
             (200, -32603, false),
             (400, -32000, true),
-            (200, -32020, true),
+            (200, -32601, true),
+            (200, -32020, false),
             (500, -32000, false),
             (503, -32603, false),
         ] {
             for id in [json!(null), json!("server-error")] {
                 let reply = json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":"  database\n  \tis\u{e0100}\u{2028}\u{3000}down  "}});
                 let suffix = if hint {
-                    ". The server may use an older version of MCP that sakana-mcp doesn't support yet."
+                    format!(". {HANDSHAKE}")
                 } else {
-                    ""
+                    String::new()
                 };
                 assert_eq!(
-                    list(status, vec![reply]).unwrap_err().to_string(),
+                    list(status, vec![reply]).unwrap_err(),
                     format!("The server returned error {code} (database is down){suffix}")
                 );
             }
         }
         for status in [404, 405] {
             assert_eq!(
-                list(status, vec![json!({})]).unwrap_err().to_string(),
+                list(status, vec![json!({})]).unwrap_err(),
                 format!(
                     "The server returned HTTP {status} for the tool list request. Check the MCP server address."
                 )
@@ -316,7 +326,7 @@ mod tests {
             (403, "Access denied. The server may require login"),
         ] {
             assert_eq!(
-                list(status, vec![json!({})]).unwrap_err().to_string(),
+                list(status, vec![json!({})]).unwrap_err(),
                 format!(
                     "The server returned HTTP {status} for the tool list request. {reason}, which this version of sakana-mcp doesn't support."
                 )
@@ -334,13 +344,16 @@ mod tests {
             json!({"supported":[false,"2025-06-18"]}),
         ] {
             let reply = json!({"error":{"code":-32022,"message":"no","data":data}});
-            assert!(matches!(list(400, vec![reply]), Err(Error::Failed(_))));
+            assert_eq!(
+                list(400, vec![reply]).unwrap_err(),
+                "The server didn't offer a supported version of MCP."
+            );
         }
     }
 
     #[test]
     fn listing_tells_the_user_when_to_try_again() {
-        let error = list(429, vec![json!({})]).unwrap_err().to_string();
+        let error = list(429, vec![json!({})]).unwrap_err();
         assert!(
             error.contains("429") && error.contains("Try again later."),
             "{error}"
@@ -355,14 +368,12 @@ mod tests {
         assert!(
             list(200, vec![first, one_more])
                 .unwrap_err()
-                .to_string()
                 .contains("500")
         );
         let large = json!({"result":{"resultType":"complete","tools":[],"nextCursor":"","note":"a".repeat(2<<20)}});
         assert!(
             list(200, vec![large.clone(), large])
                 .unwrap_err()
-                .to_string()
                 .contains("byte limit")
         );
         assert!(

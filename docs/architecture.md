@@ -441,7 +441,7 @@ For calls, show the server's JSON-RPC error message separately from the module's
 
 The current revision uses `MCP-Protocol-Version`, `Mcp-Method`, and `_meta`. Only `tools/call` includes `Mcp-Name`. Its value is the tool's original name on the server. `add` excludes empty tool names and names that contain spaces or characters outside printable ASCII.
 
-For older servers, `initialize` names the revision only in its body. A server that checks `MCP-Protocol-Version` could otherwise refuse the request before it offers another revision. Every later request, including the answer to `ping` and `DELETE`, includes the agreed revision in `MCP-Protocol-Version` and the session ID in `Mcp-Session-Id`. If a `ping` comes before the agreement, its answer has only the session ID. `initialize` has ID 1. The IDs in a session never repeat.
+For older servers, `initialize` names the revision only in its body. A server that checks `MCP-Protocol-Version` could otherwise refuse the request before it offers another revision. Every later request, including the answer to `ping` and `DELETE`, includes the agreed revision in `MCP-Protocol-Version` and the session ID in `Mcp-Session-Id`. If a `ping` comes before the agreement, its answer has only the session ID. `initialize` has ID 0, so that `tools/list` and `tools/call` keep the IDs that they have in the current revision. No ID repeats within a session.
 
 `add` uses `ureq` with proxies, redirects, and decompression disabled. It processes HTTP error responses as responses. `add` trusts only Mozilla root certificates. Sakana Code also trusts system roots. As a result, `add` can fail when a server uses a private root installed only on the system.
 
