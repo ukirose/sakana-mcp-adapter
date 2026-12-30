@@ -1,10 +1,12 @@
 //! `remove` takes a server out of wasm_tools with one rename, then deletes its files.
-use crate::Result;
+use crate::server::{Folder, check_name, owned_files};
 use std::{
-    fs,
+    fs, io,
     io::Write,
     path::{Path, PathBuf},
 };
+
+type Result<T> = std::result::Result<T, String>;
 
 /// One change on disk. A test can stop after any of them.
 enum Step {
@@ -14,29 +16,111 @@ enum Step {
 }
 
 impl Step {
-    fn run(&self) -> std::result::Result<(), String> {
-        Err("not implemented".into())
+    fn run(&self) -> Result<()> {
+        match self {
+            Self::Move(from, to) => fs::rename(from, to).map_err(problem("move", from)),
+            Self::Delete(file) => fs::remove_file(file).map_err(problem("delete", file)),
+            Self::DeleteFolder(folder) => fs::remove_dir(folder).map_err(problem("delete", folder)),
+        }
     }
 }
 
+fn problem<'a>(action: &'a str, path: &'a Path) -> impl FnOnce(io::Error) -> String + 'a {
+    move |e| format!("Cannot {action} {}. {e}.", path.display())
+}
+
+fn nothing_removed(reason: String) -> String {
+    format!("{reason} Nothing was removed.")
+}
+
 /// The changes that delete a folder with these files.
-fn deletion(_folder: &Path, _files: &[String]) -> Vec<Step> {
-    Vec::new()
+fn deletion(folder: &Path, files: &[String]) -> Vec<Step> {
+    let files = files.iter().map(|file| Step::Delete(folder.join(file)));
+    files.chain([Step::DeleteFolder(folder.into())]).collect()
+}
+
+/// False only if there is certainly nothing at this path.
+fn exists(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Take the lock that `add` takes. Delete what an interrupted command left in the staging folder.
+fn lock(root: &Path, stage: &Path) -> Result<fs::File> {
+    let path = root.join("sakana-mcp.lock");
+    for path in [root, &root.join("wasm_tools"), stage, &path] {
+        if path.is_symlink() {
+            return Err(format!(
+                "Cannot use {} because it is a symbolic link.",
+                path.display()
+            ));
+        }
+    }
+    let lock = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(problem("open", &path))?;
+    lock.lock().map_err(problem("lock", &path))?;
+    if exists(stage) {
+        let files = owned_files(stage)
+            .map_err(|reason| format!("Cannot clear {}. {reason}", stage.display()))?;
+        deletion(stage, &files).iter().try_for_each(Step::run)?;
+    }
+    Ok(lock)
 }
 
 /// Take the lock, check the server's folder, and return the changes that remove it.
-fn prepare(_root: &Path, _name: &str) -> std::result::Result<(fs::File, Vec<Step>), String> {
-    Err("not implemented".into())
+fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
+    check_name(name).map_err(nothing_removed)?;
+    let path = root.join("wasm_tools").join(format!("mcp-{name}"));
+    let stage = root.join(".sakana-mcp");
+    let check = || {
+        if !exists(&path) {
+            return Err(format!(
+                "{name} isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed."
+            ));
+        }
+        Folder::read(path.clone()).files.map_err(|reason| {
+            format!(
+                "Cannot remove {}. {reason} Nothing was removed. To remove it by hand, move the folder out of wasm_tools and restart Sakana Code.",
+                path.display()
+            )
+        })
+    };
+    // A refusal before the lock creates no lock file. Leftovers need the lock in any case.
+    if !exists(&stage) {
+        check()?;
+    }
+    let lock = lock(root, &stage).map_err(nothing_removed)?;
+    // Another command can have changed the folder in the meantime.
+    let files = check()?;
+    let mut steps = vec![Step::Move(path, stage.clone())];
+    steps.extend(deletion(&stage, &files));
+    Ok((lock, steps))
 }
 
 /// Make the changes. The first one takes the server away from Sakana Code.
-fn finish(_steps: &[Step], _out: impl Write) -> Result<()> {
-    Err("not implemented".into())
+fn finish(steps: &[Step], mut out: impl Write) -> Result<()> {
+    let mut steps = steps.iter();
+    let moved = steps.by_ref().take(1).try_for_each(Step::run);
+    moved.map_err(nothing_removed)?;
+    let deleted = steps.try_for_each(Step::run);
+    // Like `add`, succeed if the output closes after the change.
+    let _ = writeln!(
+        out,
+        "Removed. Quit all instances of Sakana Code, then start it again.
+Starting a new chat isn't enough.
+Until you restart, the agent may still use the removed tools."
+    );
+    deleted.map_err(|e| {
+        format!("{e} The server is removed, but some of its files are left. Sakana Code doesn't load them.")
+    })
 }
 
-pub(crate) fn remove(root: &Path, name: &str, out: impl Write) -> Result<()> {
+pub(crate) fn remove(root: &Path, name: &str, out: impl Write) -> crate::Result<()> {
     let (_lock, steps) = prepare(root, name)?;
-    finish(&steps, out)
+    Ok(finish(&steps, out)?)
 }
 
 #[cfg(test)]

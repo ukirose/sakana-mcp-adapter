@@ -1,10 +1,82 @@
 //! `list` prints what is installed. It changes nothing.
-use crate::Result;
-use std::{io::Write, path::Path};
+use crate::{
+    Result,
+    ask::wrap,
+    server::{Folder, installed},
+};
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
-pub(crate) fn list(root: &Path, _out: impl Write) -> Result<()> {
-    crate::server::installed(root)?;
-    Ok(())
+const NOTE: &str = "
+If Sakana Code was running during the last change, it may still use the old
+tools. Quit all instances, then start it again.
+";
+
+pub(crate) fn list(root: &Path, mut out: impl Write) -> Result<()> {
+    let mut folders = installed(root)?;
+    folders.sort_by_key(|folder| folder.server.is_err());
+    let mut text = String::new();
+    for folder in &folders {
+        describe(&mut text, folder);
+    }
+    if !folders.is_empty() {
+        text.push('\n');
+    }
+    let total: usize = folders.iter().flat_map(|f| &f.tools).map(|t| t.bytes).sum();
+    let summary = match total {
+        0 => "No MCP tools are installed.".into(),
+        _ => format!(
+            "All MCP definitions total {total} bytes and go to the model with every request."
+        ),
+    };
+    wrap(&mut text, "", &summary);
+    text.push_str(NOTE);
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        // A reader such as `head` can close the output when it has enough.
+        Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(()),
+        result => Ok(result?),
+    }
+}
+
+fn describe(out: &mut String, folder: &Folder) {
+    let path = visible(&folder.path);
+    match &folder.server {
+        Ok(server) => {
+            let version = mcp::line(&server.version);
+            let title = format!("{} (written by sakana-mcp {version})", server.name);
+            wrap(out, "", &title);
+            out.push_str(&format!("  {}\n", server.endpoint));
+        }
+        Err(_) => out.push_str(&format!("{path}\n")),
+    }
+    for tool in &folder.tools {
+        let name = mcp::line(&tool.name);
+        wrap(out, "  ", &format!("{name} ({} bytes)", tool.bytes));
+    }
+    let reasons = [folder.server.as_ref().err(), folder.files.as_ref().err()];
+    let mut reasons: Vec<_> = reasons.into_iter().flatten().collect();
+    reasons.dedup();
+    for reason in &reasons {
+        wrap(out, "  ", reason);
+    }
+    if folder.server.is_ok() && !reasons.is_empty() {
+        out.push_str(&format!("  {path}\n"));
+    }
+}
+
+/// Show a path on one line that the user can copy. Invisible characters appear as codes.
+fn visible(path: &Path) -> String {
+    let mut text = String::new();
+    for c in path.display().to_string().chars() {
+        if mcp::visible(c) {
+            text.push(c);
+        } else {
+            text.extend(c.escape_unicode());
+        }
+    }
+    text
 }
 
 #[cfg(test)]

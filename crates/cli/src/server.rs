@@ -1,55 +1,282 @@
 //! What is installed in wasm_tools. Only this file reads a manifest for `list` and `remove`.
+use crate::fingerprint;
 use mcp::Endpoint;
-use std::path::{Path, PathBuf};
+use serde_json::Value;
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+};
 
 type Result<T> = std::result::Result<T, String>;
 
-/// A definition that the model reads.
-pub(crate) struct Tool {
-    pub name: String,
-    pub bytes: usize,
-}
-
-/// A server that sakana-mcp installed and Sakana Code can load.
-pub(crate) struct Server {
-    pub name: String,
-    pub version: String,
-    pub endpoint: Endpoint,
-}
+const MANIFEST: &str = "manifest.toml";
+// `add` can write about 15 MB because TOML repeats the full path of every nested field.
+// With a lower limit, a server could offer definitions that `remove` refuses.
+const MAX_BYTES: u64 = 32 << 20;
+const FOREIGN: &str = "sakana-mcp didn't write this folder.";
 
 /// One folder in wasm_tools, whoever wrote it. Sakana Code loads it as a module.
 pub(crate) struct Folder {
     pub path: PathBuf,
     /// The definitions whose names start with `mcp__`. `add` counts the same ones.
-    pub tools: Vec<Tool>,
+    pub tools: Vec<Definition>,
     /// The installed server, or why there is none.
     pub server: Result<Server>,
     /// The files that `remove` deletes, or why it leaves the folder unchanged.
     pub files: Result<Vec<String>>,
 }
 
-const MAX_BYTES: u64 = 0;
+/// A complete server from sakana-mcp.
+pub(crate) struct Server {
+    pub name: String,
+    /// The version of sakana-mcp that wrote the folder.
+    pub version: String,
+    pub endpoint: Endpoint,
+}
+
+/// A tool as the model sees it.
+pub(crate) struct Definition {
+    pub name: String,
+    pub bytes: usize,
+}
 
 impl Folder {
-    /// Read and check one folder.
+    /// Read and check one folder. A field that this version doesn't know changes nothing.
     pub fn read(path: PathBuf) -> Self {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_prefix("mcp-"))
+            .filter(|name| check_name(name).is_ok());
+        let manifest = read_manifest(&path).map_err(|reason| match name {
+            Some(_) => reason,
+            None => FOREIGN.into(),
+        });
+        let tools = manifest.as_ref().map(definitions).unwrap_or_default();
+        let ours = manifest
+            .as_ref()
+            .map_err(String::clone)
+            .and_then(|manifest| check_origin(manifest, name.is_some()).map(|()| manifest));
+        let files = match path.symlink_metadata() {
+            Ok(meta) if meta.is_symlink() => Err("The folder is a symbolic link.".into()),
+            Ok(meta) if !meta.is_dir() => Err("It isn't a folder.".into()),
+            _ => ours.clone().and_then(|_| owned_files(&path)),
+        };
+        let server = ours.and_then(|manifest| Server::read(&path, name, manifest));
         Self {
             path,
-            tools: Vec::new(),
-            server: Err("not implemented".into()),
-            files: Err("not implemented".into()),
+            tools,
+            server,
+            files,
         }
     }
 }
 
-/// Read every folder in wasm_tools, sorted by name.
-pub(crate) fn installed(_root: &Path) -> Result<Vec<Folder>> {
-    Err("not implemented".into())
+impl Server {
+    fn read(folder: &Path, name: Option<&str>, manifest: &Value) -> Result<Self> {
+        let name = name.ok_or(
+            "The folder was renamed. Sakana Code still loads it, but remove can't find it.",
+        )?;
+        let version = field(manifest, "version")?;
+        let endpoint = field(&manifest["parameters"], "url")?
+            .parse()
+            .map_err(|_| invalid("url"))?;
+        let source = field(manifest, "source")?;
+        if !is_wasm_name(source) {
+            return Err(invalid("source"));
+        }
+        if !is_complete(manifest) {
+            return Err(damaged(
+                "the definitions in manifest.toml are incomplete or were changed",
+            ));
+        }
+        let hash = fingerprint(&read_file(folder, source)?) & 0xffffffffffff;
+        if source != format!("mcp_tool-{hash:012x}.wasm") {
+            return Err(damaged(&format!("{source} is incomplete or was changed")));
+        }
+        Ok(Self {
+            name: name.into(),
+            version: version.into(),
+            endpoint,
+        })
+    }
+}
+
+/// Read every folder in wasm_tools, sorted by name. Sakana Code ignores other files there.
+pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>> {
+    let wasm_tools = root.join("wasm_tools");
+    let problem = |e: io::Error| format!("Cannot list {}. {e}.", wasm_tools.display());
+    let entries = match fs::read_dir(&wasm_tools) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(problem)?,
+    };
+    let mut folders = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(problem)?.path();
+        if path.is_dir() || path.is_symlink() {
+            let folder = Folder::read(path);
+            // `remove` can move the folder away while this code reads it.
+            if folder.path.symlink_metadata().is_ok() {
+                folders.push(folder);
+            }
+        }
+    }
+    folders.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(folders)
+}
+
+/// Check a server name by the rule of `add`.
+pub(crate) fn check_name(name: &str) -> Result<()> {
+    let valid = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+    if (1..=24).contains(&name.len()) && name.bytes().all(valid) {
+        Ok(())
+    } else {
+        Err("NAME must be 1 to 24 characters long. Use only a-z, 0-9, and hyphens.".into())
+    }
 }
 
 /// List the files of a folder, if sakana-mcp wrote all of them.
-pub(crate) fn owned_files(_folder: &Path) -> Result<Vec<String>> {
-    Err("not implemented".into())
+pub(crate) fn owned_files(folder: &Path) -> Result<Vec<String>> {
+    let problem = |e: io::Error| format!("The folder can't be read. {e}.");
+    let entries = fs::read_dir(folder).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+    let mut entries = entries.map_err(problem)?;
+    entries.sort_by_key(fs::DirEntry::file_name);
+    let mut files = Vec::new();
+    for entry in entries {
+        let kind = entry.file_type().map_err(problem)?;
+        let name = entry.file_name();
+        match name.to_str() {
+            Some(name) if kind.is_file() && (name == MANIFEST || is_wasm_name(name)) => {
+                files.push(name.into());
+            }
+            _ => {
+                let kind = if kind.is_symlink() {
+                    "symbolic link"
+                } else if kind.is_dir() {
+                    "folder"
+                } else {
+                    "file"
+                };
+                return Err(mcp::line(&format!(
+                    "The folder contains the {kind} {name:?}, which sakana-mcp didn't write."
+                )));
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn is_wasm_name(name: &str) -> bool {
+    name.strip_prefix("mcp_tool-")
+        .and_then(|rest| rest.strip_suffix(".wasm"))
+        .is_some_and(|hash| {
+            hash.len() == 12 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+        })
+}
+
+fn damaged(reason: &str) -> String {
+    format!("The folder is damaged: {reason}.")
+}
+
+fn invalid(key: &str) -> String {
+    damaged(&format!("{key} in manifest.toml is missing or invalid"))
+}
+
+fn field<'a>(table: &'a Value, key: &str) -> Result<&'a str> {
+    table[key].as_str().ok_or_else(|| invalid(key))
+}
+
+/// Read a whole file, but not a pipe or a device, which might never end.
+fn read_file(folder: &Path, name: &str) -> Result<Vec<u8>> {
+    let path = folder.join(name);
+    let problem = |e: io::Error| match e.kind() {
+        io::ErrorKind::NotFound => damaged(&format!("{name} is missing")),
+        _ => damaged(&format!("{name} can't be read ({e})")),
+    };
+    let meta = path.metadata().map_err(problem)?;
+    if !meta.is_file() {
+        return Err(damaged(&format!("{name} isn't a file")));
+    }
+    if meta.len() > MAX_BYTES {
+        return Err(damaged(&format!(
+            "{name} is larger than {} MiB",
+            MAX_BYTES >> 20
+        )));
+    }
+    fs::read(path).map_err(problem)
+}
+
+fn read_manifest(folder: &Path) -> Result<Value> {
+    let text = String::from_utf8(read_file(folder, MANIFEST)?)
+        .map_err(|_| damaged("manifest.toml isn't valid UTF-8"))?;
+    toml::from_str(&text).map_err(|_| damaged("manifest.toml isn't valid TOML"))
+}
+
+fn definitions(manifest: &Value) -> Vec<Definition> {
+    let tools = manifest["tools"].as_array().into_iter().flatten();
+    tools
+        .filter_map(|tool| {
+            let name = tool["name"].as_str().filter(|n| n.starts_with("mcp__"))?;
+            Some(Definition {
+                name: name.into(),
+                bytes: tool.to_string().len(),
+            })
+        })
+        .collect()
+}
+
+/// Check that sakana-mcp wrote the manifest, in the format that this version knows.
+fn check_origin(manifest: &Value, named_by_add: bool) -> Result<()> {
+    let parameters = &manifest["parameters"];
+    let module = manifest["name"].as_str();
+    let ours = match (parameters["written_by"].as_str(), module) {
+        (Some(writer), _) => writer == "sakana-mcp",
+        // A cut manifest can end before the writer, or even before the name.
+        (None, Some(module)) => module.starts_with("@sakana-mcp/"),
+        (None, None) => named_by_add,
+    };
+    if !ours {
+        return Err(FOREIGN.into());
+    }
+    field(parameters, "written_by")?;
+    match parameters["format"].as_u64() {
+        Some(1) => Ok(()),
+        Some(format) => Err(mcp::line(&format!(
+            "sakana-mcp {} wrote this folder in format {format}. This version supports only format 1.",
+            field(manifest, "version")?
+        ))),
+        None => Err(invalid("format")),
+    }
+}
+
+/// `add` writes the approved parameters twice, in the definition for the model and in the
+/// permissions for the module. After a cut or an edit, the two differ.
+fn is_complete(manifest: &Value) -> bool {
+    let tools = manifest["tools"].as_array();
+    let approved = manifest["parameters"]["tools"].as_object();
+    let (Some(tools), Some(approved)) = (tools, approved) else {
+        return false;
+    };
+    tools.len() == approved.len()
+        && tools.iter().all(|tool| {
+            let defined = parameter_names(&tool["parameters"]);
+            let name = tool["name"].as_str().unwrap_or_default();
+            let approved = approved.get(name).and_then(|tool| tool.get("arguments"));
+            defined.is_some() && defined.as_ref() == approved
+        })
+}
+
+/// The parameter names at every level of a schema, in the form of the permissions.
+fn parameter_names(schema: &Value) -> Option<Value> {
+    let kind = &schema["type"];
+    match kind.as_str().or_else(|| kind[0].as_str())? {
+        "object" => {
+            let fields = schema["properties"].as_object()?.iter();
+            let names = fields.map(|(name, field)| Some((name.clone(), parameter_names(field)?)));
+            Some(Value::Object(names.collect::<Option<_>>()?))
+        }
+        "array" => parameter_names(&schema["items"]),
+        _ => Some(Value::Bool(true)),
+    }
 }
 
 #[cfg(test)]
