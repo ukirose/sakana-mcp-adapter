@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 const LIMIT: usize = 36_000;
 
-pub(crate) fn response(origin: &str, report: Report) -> String {
+pub(crate) fn response(origin: &str, report: Report, network: bool) -> String {
     let origin = line(origin);
     let success = matches!(
         report,
@@ -12,11 +12,7 @@ pub(crate) fn response(origin: &str, report: Report) -> String {
             ..
         }
     );
-    let used = if matches!(report, Report::NotSent(_)) {
-        vec![]
-    } else {
-        vec!["network"]
-    };
+    let used = if network { vec!["network"] } else { vec![] };
     let diagnostic = |reason: String, message: Option<String>| {
         let mut text = format!("[{origin}: {reason}]");
         if let Some(message) = message {
@@ -26,9 +22,9 @@ pub(crate) fn response(origin: &str, report: Report) -> String {
         text
     };
     let output = match report {
-        Report::NotSent(reason) => format!(
-            "[{origin}: call not sent ({}). The tool did not run]",
-            line(&reason)
+        Report::NotSent { reason, message } => diagnostic(
+            format!("call not sent ({}). The tool did not run", line(&reason)),
+            message,
         ),
         Report::Unknown { reason, message } => diagnostic(
             format!(

@@ -1,4 +1,5 @@
 use crate::{Add, Approved, Result, WASM, fingerprint};
+use mcp::Link;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
@@ -146,7 +147,7 @@ impl Add {
         Ok(bytes)
     }
 
-    fn manifest(&self, picked: &[Approved], source: &str) -> Result<String> {
+    fn manifest(&self, picked: &[Approved], link: Link, source: &str) -> Result<String> {
         let version = env!("CARGO_PKG_VERSION");
         let tools: Vec<_> = picked.iter().map(|t| &t.definition).collect();
         let permissions: std::collections::BTreeMap<_, _> =
@@ -166,7 +167,7 @@ impl Add {
                 "format": 1,
                 "written_by": "sakana-mcp",
                 "url": self.endpoint.to_string(),
-                "speaks": "current",
+                "speaks": link,
                 "timeout_s": self.timeout_s,
                 "tools": permissions
             },
@@ -178,9 +179,9 @@ impl Add {
         ))
     }
 
-    pub(crate) fn write(&self, picked: &[Approved], shown: usize) -> Result<()> {
+    pub(crate) fn write(&self, picked: &[Approved], link: Link, shown: usize) -> Result<()> {
         let source = format!("mcp_tool-{:012x}.wasm", fingerprint(WASM) & 0xffffffffffff);
-        let manifest = self.manifest(picked, &source)?;
+        let manifest = self.manifest(picked, link, &source)?;
         self.check_destination()?;
         fs::create_dir_all(&self.root).map_err(problem("create", &self.root))?;
         let lock_path = self.root.join("sakana-mcp.lock");

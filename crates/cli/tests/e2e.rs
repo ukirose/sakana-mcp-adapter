@@ -295,9 +295,10 @@ fn older_servers_get_a_handshake_for_add_and_for_the_call() {
             };
             let id = session.filter(|_| !first);
             assert_eq!(all("mcp-session-id"), Vec::from_iter(id));
-            let agreed = Some(revision).filter(|_| !first);
+            let agreed = (!first).then_some(revision);
             assert_eq!(all("mcp-protocol-version"), Vec::from_iter(agreed));
             assert!(all("mcp-method").is_empty() && all("mcp-name").is_empty());
+            assert!(all("transfer-encoding").is_empty());
             assert_eq!(req.first_line.split_once(' ').unwrap().1, "/mcp HTTP/1.1");
             assert_eq!(
                 req.json.to_string().contains("fish"),

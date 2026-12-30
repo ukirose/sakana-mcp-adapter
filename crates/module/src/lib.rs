@@ -46,9 +46,21 @@ pub fn invoke<H: mcp::Http>(
     match settings::Invocation::parse(parameters, tool, args) {
         Ok(call) => {
             let http = connect(call.timeout_s);
-            let report = mcp::call(&http, &call.endpoint, &call.remote, &call.arguments);
-            render::response(&call.origin, report)
+            let report = mcp::call(
+                &http,
+                &call.endpoint,
+                call.link,
+                &call.remote,
+                &call.arguments,
+            );
+            // An older server gets a handshake even if the call itself is not sent.
+            let network =
+                call.link != mcp::Link::Current || !matches!(report, mcp::Report::NotSent { .. });
+            render::response(&call.origin, report, network)
         }
-        Err(reason) => render::response(tool, mcp::Report::NotSent(reason)),
+        Err(reason) => {
+            let message = None;
+            render::response(tool, mcp::Report::NotSent { reason, message }, false)
+        }
     }
 }

@@ -1,4 +1,4 @@
-use mcp::Endpoint;
+use mcp::{Endpoint, Link};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
@@ -33,7 +33,7 @@ struct Settings {
     format: u8,
     written_by: String,
     url: String,
-    speaks: String,
+    speaks: Link,
     timeout_s: u16,
     tools: BTreeMap<String, Tool>,
 }
@@ -48,6 +48,7 @@ struct Tool {
 pub(crate) struct Invocation {
     pub origin: String,
     pub endpoint: Endpoint,
+    pub link: Link,
     pub timeout_s: u16,
     pub remote: String,
     pub arguments: Map<String, Value>,
@@ -59,7 +60,6 @@ impl Invocation {
             serde_json::from_str(parameters).map_err(|_| "invalid MCP settings")?;
         if settings.format != 1
             || settings.written_by != "sakana-mcp"
-            || settings.speaks != "current"
             || !(1..=300).contains(&settings.timeout_s)
         {
             return Err("unsupported MCP settings".into());
@@ -84,6 +84,7 @@ impl Invocation {
         Ok(Self {
             origin: format!("{server}/{}", tool.name),
             endpoint,
+            link: settings.speaks,
             timeout_s: settings.timeout_s,
             remote: tool.name,
             arguments,

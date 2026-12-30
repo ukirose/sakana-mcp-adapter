@@ -5,18 +5,20 @@ use std::io::{self, Read};
 
 /// Maximum byte count in either direction for one tool call.
 pub const MAX_BYTES: usize = 1 << 20;
-const REVISION: &str = "2026-07-28";
+pub(crate) const REVISION: &str = "2026-07-28";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const AGENT: &str = concat!("sakana-mcp/", env!("CARGO_PKG_VERSION"));
 
-/// A fully framed POST. The transport supplies Host.
+/// A fully framed request. The transport supplies Host.
 pub struct Request<'a> {
     /// Checked destination.
     pub at: &'a Endpoint,
-    /// Includes a single Content-Length.
+    /// JSON-RPC method, `ping` for the answer to one, or `DELETE`. For the log.
+    pub name: &'static str,
+    /// Includes a single Content-Length if there is a body.
     pub headers: Vec<(&'static str, String)>,
-    /// UTF-8 JSON-RPC message.
-    pub body: Vec<u8>,
-    id: u32,
+    /// UTF-8 JSON-RPC message of a POST. A DELETE has none.
+    pub body: Option<Vec<u8>>,
 }
 
 /// The HTTP response before the first matching JSON-RPC response is decoded.
@@ -27,6 +29,8 @@ pub struct Reply<B> {
     pub location: Option<String>,
     /// Content-Type, or the empty string if absent.
     pub content_type: String,
+    /// Mcp-Session-Id as sent by an older server.
+    pub session_id: Option<String>,
     /// Raw, undecoded response bytes.
     pub body: B,
 }
@@ -68,7 +72,8 @@ struct Message<'a> {
 
 #[derive(Serialize)]
 struct Params<'a> {
-    _meta: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    _meta: Option<Value>,
     #[serde(flatten)]
     operation: Operation<'a>,
 }
@@ -86,66 +91,109 @@ pub(crate) enum Operation<'a> {
     },
 }
 
+/// The name and version that every server gets.
+pub(crate) fn client() -> Value {
+    json!({"name": "sakana-mcp", "version": VERSION})
+}
+
 impl<'a> Request<'a> {
-    pub(crate) fn post(
+    /// `tools/list` or `tools/call` of the current revision.
+    pub(crate) fn current(
         at: &'a Endpoint,
         id: u32,
         operation: Operation<'_>,
     ) -> Result<Self, String> {
-        let (method, name) = match operation {
-            Operation::List { .. } => ("tools/list", None),
+        let tool = match operation {
+            Operation::List { .. } => None,
             Operation::Call { name, .. } => {
                 if name.is_empty() || !name.bytes().all(|b| b.is_ascii_graphic()) {
                     return Err("invalid MCP tool name".into());
                 }
-                ("tools/call", Some(name))
+                Some(("mcp-name", name.into()))
             }
         };
+        let meta = json!({
+            "io.modelcontextprotocol/protocolVersion": REVISION,
+            "io.modelcontextprotocol/clientInfo": client(),
+            "io.modelcontextprotocol/clientCapabilities": {}
+        });
+        let mut request = Self::operation(at, id, Some(meta), operation)?;
+        request.headers.extend([
+            ("mcp-protocol-version", REVISION.into()),
+            ("mcp-method", request.name.into()),
+        ]);
+        request.headers.extend(tool);
+        Ok(request)
+    }
+
+    /// The same for an older revision. The headers of its session are still missing.
+    pub(crate) fn older(
+        at: &'a Endpoint,
+        id: u32,
+        operation: Operation<'_>,
+    ) -> Result<Self, String> {
+        Self::operation(at, id, None, operation)
+    }
+
+    fn operation(
+        at: &'a Endpoint,
+        id: u32,
+        meta: Option<Value>,
+        operation: Operation<'_>,
+    ) -> Result<Self, String> {
+        let method = match operation {
+            Operation::List { .. } => "tools/list",
+            Operation::Call { .. } => "tools/call",
+        };
         let params = Params {
-            _meta: json!({
-                "io.modelcontextprotocol/protocolVersion": REVISION,
-                "io.modelcontextprotocol/clientInfo": {"name": "sakana-mcp", "version": VERSION},
-                "io.modelcontextprotocol/clientCapabilities": {}
-            }),
+            _meta: meta,
             operation,
         };
-        let body = serde_json::to_vec(&Message {
+        let message = Message {
             jsonrpc: "2.0",
             id,
             method,
             params,
-        })
-        .map_err(|e| e.to_string())?;
-        let mut headers = vec![
+        };
+        let body = serde_json::to_vec(&message).map_err(|e| e.to_string())?;
+        Ok(Self::post(at, method, body))
+    }
+
+    /// Any JSON-RPC message. The headers that name a revision are still missing.
+    pub(crate) fn post(at: &'a Endpoint, name: &'static str, body: Vec<u8>) -> Self {
+        let headers = vec![
             ("content-type", "application/json".into()),
             ("accept", "application/json, text/event-stream".into()),
             ("accept-encoding", "identity".into()),
             ("content-length", body.len().to_string()),
-            ("user-agent", format!("sakana-mcp/{VERSION}")),
-            ("mcp-protocol-version", REVISION.into()),
-            ("mcp-method", method.into()),
+            ("user-agent", AGENT.into()),
         ];
-        if let Some(name) = name {
-            headers.push(("mcp-name", name.into()));
-        }
-        Ok(Self {
+        Self {
             at,
+            name,
             headers,
-            body,
-            id,
-        })
+            body: Some(body),
+        }
     }
+}
 
-    pub(crate) fn response(&self, reply: Reply<impl Read>, left: &mut u64) -> io::Result<Response> {
-        let events = reply
+impl<B: Read> Reply<B> {
+    /// Read up to the first response with this ID. Pass on the ID of every `ping` before it.
+    pub(crate) fn response(
+        self,
+        id: u32,
+        left: &mut u64,
+        ping: &mut dyn FnMut(&Value),
+    ) -> io::Result<Response> {
+        let events = self
             .content_type
             .split(';')
             .next()
             .is_some_and(|s| s.trim().eq_ignore_ascii_case("text/event-stream"));
-        let mut reader = reply.body.take(*left + 1);
+        let mut reader = self.body.take(*left + 1);
         let response = if events {
             sse::first(&mut reader, |bytes| {
-                decode(bytes, self.id, false).ok().flatten()
+                decode(bytes, id, false, ping).ok().flatten()
             })?
         } else {
             let mut bytes = Vec::new();
@@ -153,7 +201,7 @@ impl<'a> Request<'a> {
             if reader.limit() == 0 {
                 None
             } else {
-                decode(&bytes, self.id, true)?
+                decode(&bytes, id, true, ping)?
             }
         };
         *left = reader.limit().saturating_sub(1);
@@ -164,7 +212,27 @@ impl<'a> Request<'a> {
     }
 }
 
-fn decode(bytes: &[u8], id: u32, whole_body: bool) -> io::Result<Option<Response>> {
+/// What an HTTP status says about a failed request.
+pub(crate) fn describe(status: u16) -> String {
+    let detail = match status {
+        300..=399 => " redirect was not followed",
+        401 => ", this tool requires login, which this version doesn't support",
+        403 => ", access denied. Login may be required but isn't supported in this version",
+        404 => ", not found. Check the MCP server address",
+        405 => ", POST not allowed at this address. Check the MCP server address",
+        413 => ", the request is too large",
+        429 => ", too many requests. Try again later",
+        _ => "",
+    };
+    format!("HTTP {status}{detail}")
+}
+
+fn decode(
+    bytes: &[u8],
+    id: u32,
+    whole_body: bool,
+    ping: &mut dyn FnMut(&Value),
+) -> io::Result<Option<Response>> {
     let value: Value = serde_json::from_slice(bytes)
         .or_else(|_| {
             // Truncating a UTF-16 string in JavaScript can split a surrogate pair.
@@ -196,6 +264,12 @@ fn decode(bytes: &[u8], id: u32, whole_body: bool) -> io::Result<Option<Response
         single => vec![single],
     };
     for mut message in messages {
+        if message.get("method").and_then(Value::as_str) == Some("ping")
+            && let Some(id) = message.get("id")
+            && (id.is_string() || id.is_i64() || id.is_u64())
+        {
+            ping(id);
+        }
         if (!single_error && message.get("id").and_then(Value::as_u64) != Some(id.into()))
             || message.get("method").is_some()
         {

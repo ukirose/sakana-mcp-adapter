@@ -49,6 +49,7 @@ impl Client {
 // Do not log URLs or payloads.
 struct Transfer {
     clock: Client,
+    name: &'static str,
     status: Option<u16>,
     bytes: usize,
 }
@@ -60,8 +61,8 @@ impl Drop for Transfer {
         crate::sakanacode::tool::host::log(
             "info",
             &format!(
-                "tools/call status={status} bytes={} ms={elapsed}",
-                self.bytes
+                "{} status={status} bytes={} ms={elapsed}",
+                self.name, self.bytes
             ),
         );
     }
@@ -92,8 +93,13 @@ fn prepare(request: &Request<'_>) -> Result<OutgoingRequest, String> {
     } else {
         Scheme::Http
     };
-    out.set_method(&Method::Post)
-        .map_err(|_| "cannot set the request method to POST")?;
+    let method = if request.body.is_some() {
+        Method::Post
+    } else {
+        Method::Delete
+    };
+    out.set_method(&method)
+        .map_err(|_| "cannot set the request method")?;
     out.set_scheme(Some(&scheme))
         .map_err(|_| "invalid scheme")?;
     out.set_authority(Some(request.at.authority()))
@@ -101,6 +107,9 @@ fn prepare(request: &Request<'_>) -> Result<OutgoingRequest, String> {
     out.set_path_with_query(Some(request.at.path()))
         .map_err(|_| "invalid path")?;
 
+    let Some(message) = &request.body else {
+        return Ok(out);
+    };
     let body = out.body().map_err(|_| "cannot create request body")?;
     let stream = body.write().map_err(|_| "cannot open request stream")?;
     // Nothing reads the request body until `outgoing_handler::handle` runs.
@@ -108,14 +117,12 @@ fn prepare(request: &Request<'_>) -> Result<OutgoingRequest, String> {
     let capacity = stream
         .check_write()
         .map_err(|_| "cannot check write capacity")?;
-    if capacity < request.body.len() as u64 {
+    if capacity < message.len() as u64 {
         return Err(format!(
             "the host can accept only {capacity} bytes of the request body at once"
         ));
     }
-    stream
-        .write(&request.body)
-        .map_err(|_| "cannot write request")?;
+    stream.write(message).map_err(|_| "cannot write request")?;
     drop(stream);
     OutgoingBody::finish(body, None).map_err(|_| "cannot close request body")?;
     Ok(out)
@@ -145,6 +152,7 @@ impl Http for Client {
     fn send(&self, request: &Request<'_>) -> Result<Reply<Body>, Broken> {
         let mut transfer = Transfer {
             clock: *self,
+            name: request.name,
             status: None,
             bytes: 0,
         };
@@ -169,12 +177,16 @@ impl Http for Client {
         };
         let status = response.status();
         transfer.status = Some(status);
-        let content_type = response
-            .headers()
-            .get("content-type")
-            .first()
-            .map(|v| String::from_utf8_lossy(v).into_owned())
-            .unwrap_or_default();
+        let headers = response.headers();
+        let header = |name: &str| {
+            let values = headers.get(name);
+            values
+                .first()
+                .map(|v| String::from_utf8_lossy(v).into_owned())
+        };
+        let content_type = header("content-type").unwrap_or_default();
+        let session_id = header("mcp-session-id");
+        drop(headers);
         let body = response
             .consume()
             .map_err(|_| Broken::Unknown("missing response body".into()))?;
@@ -185,6 +197,7 @@ impl Http for Client {
             status,
             location: None,
             content_type,
+            session_id,
             body: Body {
                 ready: stream.subscribe(),
                 stream,

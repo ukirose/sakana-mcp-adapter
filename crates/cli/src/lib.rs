@@ -8,7 +8,7 @@ mod folder;
 mod http;
 
 use define::Approved;
-use mcp::{Endpoint, Tool};
+use mcp::{Endpoint, Found};
 use std::{
     error::Error,
     io::{BufRead, Write},
@@ -63,12 +63,13 @@ impl Add {
     /// Install the selected tools only if the user confirms.
     pub fn install(
         &self,
-        tools: Vec<Tool>,
+        found: Found,
         mut input: impl BufRead,
         mut out: impl Write,
     ) -> Result<()> {
+        writeln!(out, "The server uses MCP {}.", found.revision)?;
         let mut candidates = Vec::new();
-        for tool in tools {
+        for tool in found.tools {
             let name: String = tool.name.chars().take(60).collect();
             match Approved::define(&self.name, tool) {
                 Ok(tool) => candidates.push(tool),
@@ -97,7 +98,7 @@ impl Add {
             writeln!(out, "Nothing was added.")?;
             return Ok(());
         }
-        self.write(&picked, total)?;
+        self.write(&picked, found.link, total)?;
         let _ = writeln!(
             out,
             "Added. Quit all instances of Sakana Code, then start it again.
@@ -140,8 +141,8 @@ pub fn run(args: &[String]) -> Result<()> {
         _ => return Err(usage.into()),
     };
     let add = Add::new(&folder::root()?, name, url, timeout)?;
-    let tools = mcp::discover(&http::Client::new(), &add.endpoint)?;
-    add.install(tools, std::io::stdin().lock(), std::io::stdout().lock())
+    let found = mcp::discover(&http::Client::new(), &add.endpoint)?;
+    add.install(found, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 #[cfg(test)]
@@ -151,6 +152,7 @@ mod preview;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mcp::Link;
     use serde_json::{Value, json};
     use std::fs;
 

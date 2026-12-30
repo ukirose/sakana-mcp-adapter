@@ -1,4 +1,156 @@
-//! What MCP 2025-03-26 to 2025-11-25 needs around a request: a handshake and sessions.
+//! What revisions 2025-03-26 to 2025-11-25 need around a request: a handshake and sessions.
+
+use crate::{
+    Broken, Endpoint, Http, Reply, Request,
+    wire::{AGENT, client, describe},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::ops::RangeInclusive;
+
+const NEWEST: &str = "2025-11-25";
+
+/// The revisions that begin with `initialize`.
+pub(crate) const REVISIONS: [&str; 3] = [NEWEST, "2025-06-18", "2025-03-26"];
+
+/// How to call a server. Its manifest contains this.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase", deny_unknown_fields)]
+pub enum Link {
+    /// Revision 2026-07-28. A call is one request.
+    Current,
+    /// An older revision. Each call agrees on it again.
+    Older {
+        /// Whether the server lets the client end a session.
+        end_session: bool,
+    },
+}
+
+/// Why the handshake failed. The call has not left.
+pub(crate) struct Failure {
+    /// Name of the request and local assessment.
+    pub reason: String,
+    /// JSON-RPC message, if present.
+    pub message: Option<String>,
+}
+
+impl Failure {
+    fn new(request: &Request<'_>, reason: &str, message: Option<String>) -> Self {
+        Self {
+            reason: format!("{}: {reason}", request.name),
+            message,
+        }
+    }
+}
+
+/// What the server has fixed so far in one conversation.
+#[derive(Default)]
+pub(crate) struct Session {
+    id: Option<String>,
+    revision: Option<&'static str>,
+}
+
+impl Session {
+    /// Agree on a revision. Nothing may run a tool before this succeeds.
+    pub fn open(
+        &mut self,
+        http: &impl Http,
+        at: &Endpoint,
+        left: &mut u64,
+    ) -> Result<&'static str, Failure> {
+        let message = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {
+            "protocolVersion": NEWEST, "capabilities": {}, "clientInfo": client()
+        }});
+        let request = Request::post(at, "initialize", message.to_string().into());
+        let fail = |reason: &str| Failure::new(&request, reason, None);
+        let mut reply = send(http, &request, left, 200..=200)?;
+        self.id = match reply.session_id.take() {
+            Some(id) if id.is_empty() => None,
+            Some(id) if id.len() > 4096 || !id.bytes().all(|b| b.is_ascii_graphic()) => {
+                return Err(fail("the server sent an invalid session ID"));
+            }
+            id => id,
+        };
+        let result = reply
+            .response(0, left, &mut |id| self.pong(http, at, id))
+            .map_err(|e| fail(&e.to_string()))?
+            .map_err(|fault| {
+                let reason = format!("JSON-RPC error {}", fault.code);
+                Failure::new(&request, &reason, Some(fault.message))
+            })?;
+        let agreed = result.get("protocolVersion").and_then(Value::as_str);
+        let revision = REVISIONS
+            .into_iter()
+            .find(|&r| agreed == Some(r))
+            .ok_or_else(|| fail("the server didn't offer a supported version of MCP"))?;
+        self.revision = Some(revision);
+        let tools = result.pointer("/capabilities/tools");
+        if !tools.is_some_and(Value::is_object) {
+            return Err(fail("the server doesn't offer tools"));
+        }
+        let message = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
+        let body = message.to_string().into();
+        let mut request = Request::post(at, "notifications/initialized", body);
+        request.headers.extend(self.headers());
+        send(http, &request, left, 200..=299)?;
+        Ok(revision)
+    }
+
+    /// Every request after `initialize` needs these.
+    pub fn headers(&self) -> impl Iterator<Item = (&'static str, String)> {
+        let revision = self.revision.map(|r| ("mcp-protocol-version", r.into()));
+        let id = self.id.clone().map(|id| ("mcp-session-id", id));
+        revision.into_iter().chain(id)
+    }
+
+    /// Whether a 404 means that the session is gone.
+    pub fn has_id(&self) -> bool {
+        self.id.is_some()
+    }
+
+    /// Answer a `ping`. The server may wait for the answer, but its outcome doesn't matter.
+    pub fn pong(&self, http: &impl Http, at: &Endpoint, id: &Value) {
+        let message = json!({"jsonrpc": "2.0", "id": id, "result": {}});
+        let mut request = Request::post(at, "ping", message.to_string().into());
+        request.headers.extend(self.headers());
+        let _ = http.send(&request);
+    }
+
+    /// Ask the server to end the session. Return whether it agrees.
+    pub fn end(&self, http: &impl Http, at: &Endpoint) -> bool {
+        if self.id.is_none() {
+            return false;
+        }
+        let agent = ("user-agent", AGENT.into());
+        let request = Request {
+            at,
+            name: "DELETE",
+            headers: self.headers().chain([agent]).collect(),
+            body: None,
+        };
+        http.send(&request)
+            .is_ok_and(|reply| (200..=299).contains(&reply.status))
+    }
+}
+
+/// Send one request of the handshake. Any status outside `accepted` ends it.
+fn send<H: Http>(
+    http: &H,
+    request: &Request<'_>,
+    left: &mut u64,
+    accepted: RangeInclusive<u16>,
+) -> Result<Reply<H::Body>, Failure> {
+    let reply = http.send(request).map_err(|e| match e {
+        Broken::NotSent(e) | Broken::Unknown(e) => Failure::new(request, &e, None),
+    })?;
+    if accepted.contains(&reply.status) {
+        return Ok(reply);
+    }
+    let reason = describe(reply.status);
+    let response = reply.response(0, left, &mut |_| ());
+    let message = response.ok().and_then(Result::err).map(|f| f.message);
+    Err(Failure::new(request, &reason, message))
+}
 
 #[cfg(test)]
 mod tests {
@@ -16,17 +168,17 @@ mod tests {
 
     type Seen = Rc<RefCell<Vec<(&'static str, Value)>>>;
 
-    /// Returns single bytes. The bytes from `gate` on exist only after an answer to `ping`.
+    /// Returns single bytes. The server waits at `gate` for the answer to its `ping`.
     struct Body {
         data: Cursor<Vec<u8>>,
-        gate: u64,
+        gate: Option<u64>,
         lost: bool,
         seen: Seen,
     }
     impl Read for Body {
         fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-            if self.data.position() >= self.gate {
-                assert!(self.seen.borrow().iter().any(|(name, _)| *name == "ping"));
+            if self.gate == Some(self.data.position()) {
+                assert_eq!(self.seen.borrow().last().unwrap().0, "ping");
             }
             let n = buf.len().min(1);
             match self.data.read(&mut buf[..n])? {
@@ -43,7 +195,6 @@ mod tests {
         revision: &'static str,
         session: Option<String>,
         answers: RefCell<Vec<(&'static str, Answer)>>,
-        gate: u64,
         lost: bool,
         seen: Seen,
     }
@@ -54,7 +205,6 @@ mod tests {
                 revision,
                 session: session.map(Into::into),
                 answers: RefCell::default(),
-                gate: u64::MAX,
                 lost: false,
                 seen: Seen::default(),
             }
@@ -113,7 +263,7 @@ mod tests {
                     .rposition(|(n, _)| *n == "notifications/initialized");
                 let early = seen.iter().rposition(|(n, _)| *n == "initialize") >= ready
                     && name != "notifications/initialized";
-                let agreed = Some(self.revision).filter(|_| !first && !early);
+                let agreed = (!first && !early).then_some(self.revision);
                 assert_eq!(version, Vec::from_iter(agreed));
                 assert!(all("mcp-method").is_empty() && all("mcp-name").is_empty());
             }
@@ -151,6 +301,8 @@ mod tests {
             };
             self.seen.borrow_mut().push((name, message));
             let (status, content_type, body) = answer?;
+            let first = body.windows(2).position(|w| w == b"\n\n");
+            let first = first.filter(|&n| body[..n].ends_with(br#""method":"ping"}"#));
             Ok(Reply {
                 status,
                 location: None,
@@ -158,7 +310,7 @@ mod tests {
                 session_id: self.session.clone().filter(|_| name == "initialize"),
                 body: Body {
                     data: Cursor::new(body),
-                    gate: self.gate,
+                    gate: first.map(|n| n as u64 + 2),
                     lost: self.lost,
                     seen: self.seen.clone(),
                 },
@@ -655,22 +807,14 @@ mod tests {
             json!(-7),
             json!(u64::MAX),
         ] {
-            let ping = json!({"jsonrpc":"2.0","id":id,"method":"ping"}).to_string();
-            for (kind, first, rest) in [
-                (
-                    SSE,
-                    format!("data: {ping}\n\n"),
-                    format!("data: {response}\n\n"),
-                ),
-                (SSE, String::new(), format!("data: [{ping},{response}]\n\n")),
-                (JSON, String::new(), format!("[{ping},{response}]")),
+            let ping = format!(r#"{{"jsonrpc":"2.0","id":{id},"method":"ping"}}"#);
+            for (kind, body) in [
+                (SSE, format!("data: {ping}\n\ndata: {response}\n\n")),
+                (SSE, format!("data: [{ping},{response}]\n\n")),
+                (JSON, format!("[{ping},{response}]")),
             ] {
-                let body = format!("{first}{rest}");
-                let mut server =
+                let server =
                     Server::new("2025-03-26", Some("s-1")).on("tools/call", 200, kind, body);
-                if !first.is_empty() {
-                    server.gate = first.len() as u64;
-                }
                 assert_eq!(server.call(true), found());
                 let seen = server.seen.borrow();
                 let answer = json!({"jsonrpc":"2.0","id":id,"result":{}});
@@ -682,13 +826,22 @@ mod tests {
 
     #[test]
     fn a_ping_during_the_handshake_or_the_list_gets_an_answer() {
-        let ping = "data: {\"jsonrpc\":\"2.0\",\"id\":\"p-1\",\"method\":\"ping\"}\n\n";
+        let ping = r#"data: {"jsonrpc":"2.0","id":"p-1","method":"ping"}"#;
         let hello = r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":"2025-06-18","capabilities":{"tools":{}}}}"#;
         let list = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
-        let mut server = Server::new("2025-06-18", Some("s-1"))
-            .on("initialize", 200, SSE, format!("{ping}data: {hello}\n\n"))
-            .on("tools/list", 200, SSE, format!("{ping}data: {list}\n\n"));
-        server.gate = ping.len() as u64;
+        let server = Server::new("2025-06-18", Some("s-1"))
+            .on(
+                "initialize",
+                200,
+                SSE,
+                format!("{ping}\n\ndata: {hello}\n\n"),
+            )
+            .on(
+                "tools/list",
+                200,
+                SSE,
+                format!("{ping}\n\ndata: {list}\n\n"),
+            );
         assert!(server.discover().unwrap().tools.is_empty());
         assert_eq!(
             server.names(),
