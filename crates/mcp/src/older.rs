@@ -6,7 +6,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::ops::RangeInclusive;
+use std::{cell::Cell, ops::RangeInclusive};
 
 const NEWEST: &str = "2025-11-25";
 
@@ -48,6 +48,7 @@ impl Failure {
 pub(crate) struct Session {
     id: Option<String>,
     revision: Option<&'static str>,
+    pongs: Cell<u32>,
 }
 
 impl Session {
@@ -88,9 +89,8 @@ impl Session {
         if !tools.is_some_and(Value::is_object) {
             return Err(fail("the server doesn't offer tools"));
         }
-        let message = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        let body = message.to_string().into();
-        let mut request = Request::post(at, "notifications/initialized", body);
+        let message = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        let mut request = Request::post(at, "notifications/initialized", message.into());
         request.headers.extend(self.headers());
         send(http, &request, left, 200..=299)?;
         Ok(revision)
@@ -110,6 +110,10 @@ impl Session {
 
     /// Answer a `ping`. The server may wait for the answer, but its outcome doesn't matter.
     pub fn pong(&self, http: &impl Http, at: &Endpoint, id: &Value) {
+        // One per second at the longest timeout. 1 MiB of pings would cause 20,000 requests.
+        if self.pongs.replace(self.pongs.get() + 1) >= 300 {
+            return;
+        }
         let message = json!({"jsonrpc": "2.0", "id": id, "result": {}});
         let mut request = Request::post(at, "ping", message.to_string().into());
         request.headers.extend(self.headers());
@@ -168,7 +172,8 @@ mod tests {
 
     type Seen = Rc<RefCell<Vec<(&'static str, Value)>>>;
 
-    /// Returns single bytes. The server waits at `gate` for the answer to its `ping`.
+    /// Returns single bytes, except of a large body. The server waits at `gate` for the
+    /// answer to its `ping`.
     struct Body {
         data: Cursor<Vec<u8>>,
         gate: Option<u64>,
@@ -180,7 +185,8 @@ mod tests {
             if self.gate == Some(self.data.position()) {
                 assert_eq!(self.seen.borrow().last().unwrap().0, "ping");
             }
-            let n = buf.len().min(1);
+            let large = self.data.get_ref().len() > 65536;
+            let n = if large { buf.len() } else { buf.len().min(1) };
             match self.data.read(&mut buf[..n])? {
                 0 if self.lost => Err(io::Error::other("connection lost")),
                 n => Ok(n),
@@ -440,6 +446,37 @@ mod tests {
             let mut names = vec!["initialize", "notifications/initialized", "tools/call"];
             names.extend(end_session.then_some("DELETE"));
             assert_eq!(mock.names(), names, "{server}");
+        }
+    }
+
+    #[test]
+    fn only_a_usable_first_answer_can_start_the_handshake() {
+        let list = |id: u32, rest: &str| {
+            format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"tools":[]{rest}}}}}"#)
+        };
+        for body in [
+            "{".into(),
+            String::new(),
+            list(1, r#","resultType":"later""#),
+            r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.into(),
+        ] {
+            let server = Server::new("2025-06-18", None).on("probe", 200, JSON, body);
+            assert!(server.discover().is_err());
+            assert_eq!(server.names(), ["probe"]);
+        }
+        let complete = list(1, r#","resultType":"complete","nextCursor":"2""#);
+        for (status, body) in [
+            (200, list(2, "").into()),
+            (200, "{".into()),
+            (400, vec![]),
+            (400, refusal("cursor expired")),
+            (422, vec![]),
+        ] {
+            let server = Server::new("2025-06-18", None)
+                .on("probe", 200, JSON, complete.clone())
+                .on("probe", status, JSON, body);
+            assert!(server.discover().is_err());
+            assert_eq!(server.names(), ["probe", "probe"]);
         }
     }
 
@@ -885,6 +922,18 @@ mod tests {
     }
 
     #[test]
+    fn a_flood_of_pings_gets_300_answers() {
+        let ping = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n\n".repeat(1000);
+        let result =
+            r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"found"}]}}"#;
+        let body = format!("{ping}data: {result}\n\n");
+        let server = Server::new("2025-06-18", None).on("tools/call", 200, SSE, body);
+        assert_eq!(server.call(true), found());
+        let names = server.names();
+        assert_eq!(names.iter().filter(|n| **n == "ping").count(), 300);
+    }
+
+    #[test]
     fn a_failed_answer_to_a_ping_changes_nothing() {
         let body = "data: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"found\"}]}}\n\n";
         for status in [200, 302, 400, 404, 500] {
@@ -957,6 +1006,30 @@ mod tests {
                     message: None
                 }
             );
+        }
+    }
+
+    #[test]
+    fn one_byte_too_many_is_no_response() {
+        let limit = "response exceeds the byte limit";
+        for (name, id) in [("initialize", 0), ("tools/call", 1)] {
+            let result =
+                json!({"content":[],"capabilities":{"tools":{}},"protocolVersion":"2025-06-18"});
+            let body = json!({"jsonrpc":"2.0","id":id,"result":result}).to_string();
+            for (extra, fits) in [(0, true), (1, false)] {
+                let body = format!("{body}{}", " ".repeat(MAX_BYTES - body.len() + extra));
+                let server = Server::new("2025-06-18", None).on(name, 200, JSON, body);
+                let report = server.call(true);
+                match (fits, name) {
+                    (true, _) => assert!(matches!(report, Report::Done { .. })),
+                    (_, "initialize") => {
+                        assert_eq!(report, not_sent(&format!("initialize: {limit}"), None));
+                    }
+                    _ => assert!(
+                        matches!(report, Report::Unknown { reason, .. } if reason.ends_with(limit))
+                    ),
+                }
+            }
         }
     }
 

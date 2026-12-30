@@ -41,6 +41,12 @@ cargo test --locked -p cli --test e2e -- --ignored --test-threads=1
 
 These tests run the real Sakana Code with a temporary directory as `HOME`. They mock the MCP server and model API. They never touch your Sakana Code settings or call a real model. CI runs them on Linux and macOS.
 
+One more test uses the official MCP server "everything", which needs Node.js. Start version 1.0.0 as in [ci.yml](.github/workflows/ci.yml), set `EVERYTHING_URL` to `http://127.0.0.1:3001/mcp`, then run the test.
+
+```sh
+cargo test --locked -p cli --test everything -- --ignored
+```
+
 ## What to preserve
 
 - Keep the four guarantees in the [README](README.md). If your change affects any of them, say which ones in the PR.

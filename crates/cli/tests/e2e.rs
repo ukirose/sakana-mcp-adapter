@@ -199,21 +199,21 @@ fn event(message: Value) -> String {
 }
 
 /// Refuses the current revision and agrees on `revision`. With `stall`, every answer
-/// takes 400 ms and the named request gets none.
+/// takes that many milliseconds and the named request gets none.
 fn older_server(
     revision: &'static str,
     session: Option<&'static str>,
-    stall: Option<&'static str>,
+    stall: Option<(&'static str, u64)>,
 ) -> Server<Request> {
     let header = session.map_or(String::new(), |id| format!("\r\nMcp-Session-Id: {id}"));
     Server::start(move |mut stream, stop| {
         let req = Request::read(&stream);
-        if stall.is_some() {
-            thread::sleep(Duration::from_millis(400));
-        }
-        if stall == Some(req.name()) {
-            wait(stop);
-            return Some(req);
+        if let Some((name, delay)) = stall {
+            thread::sleep(Duration::from_millis(delay));
+            if name == req.name() {
+                wait(stop);
+                return Some(req);
+            }
         }
         let result =
             |value: Value| event(json!({"jsonrpc":"2.0","id":req.json["id"],"result":value}));
@@ -486,22 +486,24 @@ fn one_deadline_for_handshake_call_and_delete() {
         "response",
         "DELETE",
     ];
-    for (stall, sent, start, end) in [
+    for (stall, delay, sent, start, end) in [
         (
             "notifications/initialized",
+            1500,
             2,
             "[docs/lookup: call not sent (notifications/initialized: timed out after 2 s.",
             "The tool did not run]",
         ),
         (
             "tools/call",
+            800,
             3,
             "[docs/lookup: timed out after 2 s.",
             "The call may have taken effect. Check before retrying]",
         ),
-        ("DELETE", 5, "[docs/lookup: ok.", "the right response"),
+        ("DELETE", 400, 5, "[docs/lookup: ok.", "the right response"),
     ] {
-        let server = older_server("2025-11-25", Some("s-1"), Some(stall));
+        let server = older_server("2025-11-25", Some("s-1"), Some((stall, delay)));
         let link = Link::Older { end_session: true };
         let (out, time) = timed_call(&format!("{}/mcp", server.url), link, false);
         let requests = server.finish();
@@ -511,9 +513,9 @@ fn one_deadline_for_handshake_call_and_delete() {
             out.starts_with(start) && out.ends_with(end),
             "{stall} {out}"
         );
-        // With a new deadline for each request, the last two cases would take at least 2.8 s.
+        // With a new deadline for each request, every case would take at least 3.5 s.
         assert!(
-            (Duration::from_millis(1950)..Duration::from_millis(2750)).contains(&time),
+            (Duration::from_millis(1950)..Duration::from_millis(3300)).contains(&time),
             "{stall} {time:?}"
         );
     }

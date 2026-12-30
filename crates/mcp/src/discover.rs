@@ -136,7 +136,8 @@ fn list(
             )
         };
         match status {
-            200 | 400 | 500..=599 => (),
+            // The official Rust SDK before 1.0 sends 422 where others send 400.
+            200 | 400 | 422 | 500..=599 => (),
             300..=303 | 307 | 308 => {
                 let address = crate::line(reply.location.as_deref().unwrap_or_default());
                 if address.is_empty() {
@@ -170,7 +171,11 @@ fn list(
                 return Err(Error::Failed(e.to_string()));
             }
             Ok(Err(fault)) => return Err(refusal(status, fault, first)),
-            _ if status == 400 && first => return Err(Error::Older(String::new())),
+            _ if first && matches!(status, 400 | 422) => {
+                return Err(Error::Older(format!(
+                    "The server returned HTTP {status} for the tool list request"
+                )));
+            }
             _ if status != 200 => return Err(failure("")),
             Err(e) => return Err(failure(&format!("Cannot read the response ({e})."))),
             Ok(Ok(value)) => value,
@@ -319,11 +324,13 @@ mod tests {
             (400, error(-32601, json!(null))),
             (400, json!({"result":{"resultType":"complete","tools":[]}})),
             (400, json!({"message":"no session"})),
+            (422, json!({"message":"no session"})),
+            (422, error(-32000, json!(null))),
         ] {
             let reason = list(status, vec![value]).unwrap_err();
             assert!(reason.ends_with(HANDSHAKE), "{status} {reason}");
         }
-        for status in [202, 301, 401, 403, 404, 405, 422, 429, 500] {
+        for status in [202, 301, 401, 403, 404, 405, 406, 429, 500] {
             for value in [error(-32000, json!([])), json!({"result":{"tools":[]}})] {
                 let reason = list(status, vec![value]).unwrap_err();
                 assert!(!reason.contains("handshake"), "{status} {reason}");
