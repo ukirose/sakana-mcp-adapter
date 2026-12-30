@@ -2,7 +2,7 @@
 
 This document specifies version 0.1 of `sakana-mcp-adapter`.
 
-**Status on 2026-12-30.** Step 1 implements `sakana-mcp add` for servers that use MCP 2026-07-28, the current revision, and the Wasm module that calls their tools. Step 2 adds support for servers that use MCP 2025-11-25, 2025-06-18, or 2025-03-26. This document calls them older servers. Step 3 adds `list` and `remove`. Checks 1 to 5 of step 1 pass on [GitHub Actions on Linux and macOS](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with the released Sakana Code 0.2.1. Check 6, the trial with a real model, remains open. Section 12 describes the remaining steps.
+**Status on 2026-12-30.** Step 1 implements `sakana-mcp add` for servers that use MCP 2026-07-28, the current revision, and the Wasm module that calls their tools. Step 2 adds support for servers that use MCP 2025-11-25, 2025-06-18, or 2025-03-26. This document calls them older servers. Step 3 adds `list` and `remove`. Checks 1 to 5 of step 1 pass on [GitHub Actions on Linux and macOS](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with the released Sakana Code 0.2.1. I ran check 6, the trial with a real model, by hand on 2026-12-30. Section 8 gives the results. All checks for step 1 are now complete. Section 12 describes the remaining steps.
 
 The source references use Sakana Code at commit 7e05ec9 and the MCP specifications dated 2026-07-28, 2025-11-25, 2025-06-18, and 2025-03-26. "Run" marks measurements with Sakana Code 0.2.1 on macOS and a mock of the model API.
 
@@ -443,7 +443,7 @@ In descriptions, `add` converts CR and CRLF to LF, replaces tabs with spaces, tr
 
 For display, `add` wraps server text at 78 columns. Each non-ASCII character counts as two columns. Lines break at spaces or within long words. Continuation lines are indented.
 
-If a field allows null, `add` preserves the server's `enum` unchanged. The pending fugu-max trial will include this form.
+If a field allows null, `add` preserves the server's `enum` unchanged. The `fugu-max` API accepted this form.
 
 For a non-null `default`, `add` checks the type without applying the limits or `enum`. It drops a default if its JSON representation contains an invisible character. A control character that JSON escapes can therefore remain in the value. The server validates the arguments.
 
@@ -451,9 +451,27 @@ The limit for definitions across all servers is 64 KiB. `add` measures each tran
 
 **Run.** The rules support 35 of 35 recorded tools (section 3). Each extension to the list requires a real tool that needs it and a test for that tool.
 
-**Real model trial (pending).** Check 6 of step 1 will send definitions to fugu-max. It will cover tools with no parameters, required and optional parameters, strings or lists of strings, lists of objects, `enum`, and limits. The trial will record whether the API accepts each form and whether the model omits optional parameters or supplies null. Any form the API rejects will leave the list of supported forms.
+**Real model trial.** On 2026-12-30, I sent requests to `fugu-max` by hand. I did not execute any of the tool calls the model returned. The API accepted every form I tried. I tested tools with no arguments and tools with both required and optional arguments. One form allowed either a string or an array of strings. I also tested arrays of objects, `enum`, value constraints, `default`, and an `enum` that allows `null`.
 
-OpenAI documents that the same API makes a definition without `strict` strict whenever possible. The documentation does not specify what happens to optional parameters. The estimated cost of the trial is well below one dollar.
+I tested each of the adapter's 3 result messages once. The model responded as intended each time. After `Refused`, it told the user about the refusal and made no further tool calls. After `Unknown`, it searched to see whether the item already existed before trying to create it again. After `NotSent`, it retried the call.
+
+I tested optional arguments separately. I recorded the request bodies that Sakana Code 0.2.1 sent and replayed them. I used 16 prompts for 9 tools on 6 public servers. I compared 3 ways to specify the tools.
+
+| Variant | Calls to tools with optional arguments | Calls that supplied every optional argument | Calls that supplied `""`, `[]`, or `0` | Total number of non-default values for optional arguments |
+| --- | ---: | ---: | ---: | ---: |
+| Keep the current definitions and leave the request unchanged | 21 | 14 | 8 | 35 |
+| Allow `null` for optional arguments in the tool definitions | 20 | 4 | 0 | 21 |
+| Set `"strict": false` on every function tool in the request | 21 | 7 | 0 | 19 |
+
+The last column also counts values that follow from the prompt, such as an AWS region.
+
+Before the trial, I decided to add `null` only if it reduced the total in the last column by at least half. Adding `null` reduced the total by 40%, from 35 to 21. So `add` keeps the server's definitions unchanged.
+
+The way Sakana Code constructs the request may explain the empty values. As H7 notes, Sakana Code sends function tools without `strict`. According to OpenAI's documentation, the Responses API then converts the schema to strict mode when possible. Strict mode requires every property.
+
+I also sent the model's arguments for four tools to the public servers, with and without the empty values. Three tools returned the same results. The fourth returned the same error.
+
+I reported the empty values to Sakana Code in [SakanaAI/SakanaCode#183](https://github.com/SakanaAI/SakanaCode/issues/183). In [SakanaAI/SakanaCode#184](https://github.com/SakanaAI/SakanaCode/pull/184), I proposed sending `"strict": false`. The maintainers have not yet merged the change.
 
 ## 9. Talking to a server
 
@@ -582,14 +600,14 @@ The host prefixes each log entry with the module ID. The module records only the
 
 ## 12. Steps, proof, later
 
-**Step 1. One tool all the way.** Step 1 consists of `add` and a module for the current revision. [Checks 1 to 5 pass on GitHub Actions](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with Sakana Code 0.2.1 on Linux and macOS. Check 6 remains open.
+**Step 1. One tool all the way.** Step 1 consists of `add` and a module for the current revision. [Checks 1 to 5 pass on GitHub Actions](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with Sakana Code 0.2.1 on Linux and macOS. I ran check 6 by hand on 2026-12-30.
 
 1. `add` requests a tool list from a mock MCP server and writes a module. The mock model API receives the definition the user approves in `add`. A separate test checks all 35 recorded definitions across 12 modules.
 2. The mock model API calls the tool. The mock MCP server receives exactly one `tools/call` with the correct name, ID, and arguments. It sends a `ping` event, a progress notification, a JSON-RPC error with a null ID, a response with ID `2`, a response with ID `"1"`, and finally the correct response with numeric ID `1`. It keeps the stream open. Only the correct response appears in the next model request.
 3. An unapproved parameter prevents the request, even when the parameter occurs deep inside a list. An object in a parameter that allows no fields also prevents the request.
 4. `one_deadline_including_tls_and_body` allows less than 5 s for a call with a 2 s deadline. It measures from just before the mock model API sends the tool call until it receives the next model request. Host startup is outside this interval. CI covers a refused connection on localhost, stalled TLS, missing or incomplete responses, a slow stream, an unread request body, and a stream that stays open after the response. A manual test covers an address that never completes the connection attempt.
 5. `add` excludes 17 kinds of invalid definitions and gives a reason for each exclusion. The mock model API receives only the valid definition.
-6. **Open.** Run the fugu-max trial in section 8 once by hand.
+6. **Done.** I ran the `fugu-max` trial by hand on 2026-12-30. Section 8 gives the results.
 
 **Step 2. Older servers.** Step 2 consists of the older handshake in `add` and in the module. These checks run in CI.
 

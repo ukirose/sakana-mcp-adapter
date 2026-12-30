@@ -10,7 +10,7 @@ This unofficial personal project has no affiliation with Sakana AI.
 - Local `stdio` servers and servers that require login (such as Notion, Linear, and GitHub) are unsupported.
 - `add` checks the server's TLS certificate against Mozilla's root certificates. It doesn't use your operating system's root certificates. You can't yet add a server whose certificate was issued by a private corporate certificate authority (CA), even if your operating system trusts that CA.
 - The adapter doesn't pass images or audio from tool results to the model. The model receives only their type and size.
-- Tests run against the released version of Sakana Code with a mock of the model API. The adapter hasn't been tested with a real model yet.
+- Tests run against the released version of Sakana Code with a mock of the model API. In a manual trial with `fugu-max`, I tested only the tool definitions and the adapter's result messages. I haven't tested whether a real model can call a tool through the adapter and receive the result.
 
 > **Sakana Code won't ask you before running the tools that this adapter adds.** Once you add a tool and restart Sakana Code, the model can call it at any time, in every project on this computer, even in read-only mode or with `--deny-network`. The adapter can't prevent the model from sending private project data to the server in tool arguments.
 
