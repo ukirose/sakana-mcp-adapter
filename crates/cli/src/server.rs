@@ -98,12 +98,11 @@ pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>> {
     };
     let mut folders = Vec::new();
     for entry in entries {
-        let path = entry.map_err(problem)?.path();
-        // Sakana Code ignores files here.
-        if path.is_file() {
+        let entry = entry.map_err(problem)?;
+        if !can_be_module(&entry) {
             continue;
         }
-        let folder = Folder::read(path);
+        let folder = Folder::read(entry.path());
         // `remove` can move the folder away while this code reads it.
         if exists(&folder.path) {
             folders.push(folder);
@@ -111,6 +110,17 @@ pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>> {
     }
     folders.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(folders)
+}
+
+/// Sakana Code loads folders and links to folders. A broken link also counts here, because it
+/// stands in the way of `add`.
+fn can_be_module(entry: &fs::DirEntry) -> bool {
+    let path = entry.path();
+    match entry.file_type() {
+        Ok(kind) if kind.is_symlink() => path.is_dir() || !path.exists(),
+        Ok(kind) => kind.is_dir(),
+        Err(_) => true,
+    }
 }
 
 /// False only if there is certainly nothing at this path.
@@ -219,6 +229,9 @@ fn read_file(folder: &Path, name: &str) -> Result<Vec<u8>> {
 }
 
 fn read_manifest(folder: &Path) -> Result<Value> {
+    if !exists(&folder.join(MANIFEST)) {
+        return Err("The folder has no manifest.toml.".into());
+    }
     let text = String::from_utf8(read_file(folder, MANIFEST)?)
         .map_err(|_| damaged("manifest.toml isn't valid UTF-8"))?;
     toml::from_str(&text).map_err(|_| damaged("manifest.toml isn't valid TOML"))
@@ -239,12 +252,11 @@ fn definitions(manifest: &Value) -> Vec<Definition> {
 
 /// Check that sakana-mcp wrote the manifest, in the format that this version knows.
 fn check_origin(manifest: &Value) -> Result<()> {
-    let module = field(manifest, "name")?;
     let parameters = &manifest["parameters"];
     let ours = match parameters["written_by"].as_str() {
         Some(writer) => writer == "sakana-mcp",
         // A cut manifest can end before the writer.
-        None => module.starts_with("@sakana-mcp/"),
+        None => field(manifest, "name")?.starts_with("@sakana-mcp/"),
     };
     if !ours {
         return Err("sakana-mcp didn't write this folder.".into());
@@ -332,7 +344,7 @@ If Sakana Code was running during the last change, it may still use the old
 tools. Quit all instances, then start it again.
 ";
 
-    pub(crate) const MISSING: &str = "docs isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed. If the agent still has its tools, quit all instances of Sakana Code, then start it again.";
+    pub(crate) const MISSING: &str = "docs isn't installed. Run sakana-mcp list to see what is installed. If the agent still has its tools, quit all instances of Sakana Code, then start it again.";
 
     /// A temporary folder that contains the configuration folder of Sakana Code.
     pub(crate) struct Home(pub PathBuf);
@@ -391,7 +403,10 @@ tools. Quit all instances, then start it again.
             let before = self.snapshot();
             let error = self.remove(name).unwrap_err();
             assert!(self.snapshot() == before, "{error}");
-            assert!(error.contains("Nothing was removed."), "{error}");
+            assert!(
+                error.contains("Nothing was removed.") || error.contains("isn't installed."),
+                "{error}"
+            );
             error
         }
 
@@ -569,9 +584,6 @@ All MCP definitions total 428 bytes.
         use Left::{Nothing, Server, Writer};
         type Damage = fn(&Home);
         let cases: &[(&str, Left, Damage)] = &[
-            ("manifest.toml is missing", Nothing, |h| {
-                fs::remove_file(h.manifest()).unwrap();
-            }),
             ("manifest.toml isn't a file", Nothing, |h| {
                 fs::remove_file(h.manifest()).unwrap();
                 fs::create_dir(h.manifest()).unwrap();
@@ -597,6 +609,9 @@ All MCP definitions total 428 bytes.
             }),
             ("format in manifest.toml is missing", Nothing, |h| {
                 h.edit(|m| m["parameters"]["format"] = json!("1"));
+            }),
+            ("name in manifest.toml is missing", Writer, |h| {
+                h.edit(|m| m["name"] = json!(1));
             }),
             ("url in manifest.toml is missing", Writer, |h| {
                 h.edit(|m| m["parameters"]["url"] = json!(5));
@@ -911,9 +926,39 @@ All MCP definitions total 428 bytes.
         fs::write(home.folder(".DS_Store"), "").unwrap();
         fs::write(home.folder("mcp-wiki"), "").unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(home.manifest(), home.folder("link")).unwrap();
-        assert_eq!(home.list(), before);
-        assert!(home.refuse("wiki").contains("It isn't a folder."));
+        {
+            std::os::unix::fs::symlink(home.manifest(), home.folder("link")).unwrap();
+            let pipe = std::process::Command::new("mkfifo")
+                .arg(home.folder("pipe"))
+                .status();
+            assert!(pipe.unwrap().success());
+        }
+        let mut out = Vec::new();
+        list(&home.root(), &mut out).unwrap();
+        assert_eq!(String::from_utf8(out).unwrap(), before);
+        assert!(
+            home.remove("wiki")
+                .unwrap_err()
+                .contains("It isn't a folder.")
+        );
+    }
+
+    #[test]
+    fn a_folder_without_a_manifest_is_named() {
+        let home = Home::new();
+        home.add("docs", json!([tool("lookup")]));
+        fs::remove_file(home.manifest()).unwrap();
+        fs::create_dir(home.folder("backup")).unwrap();
+        let text = home.list();
+        for name in ["mcp-docs", "backup"] {
+            let path = home.folder(name).display().to_string();
+            let expected = format!("{path}\n  The folder has no manifest.toml.\n");
+            assert!(text.contains(&expected), "{text}");
+        }
+        assert!(
+            home.refuse("docs")
+                .contains("The folder has no manifest.toml.")
+        );
     }
 
     #[cfg(unix)]
@@ -922,6 +967,7 @@ All MCP definitions total 428 bytes.
         use std::os::unix::fs::PermissionsExt;
         let home = Home::new();
         home.add("docs", json!([tool("lookup")]));
+        fs::write(home.folder(".DS_Store"), "").unwrap();
         let path = home.folder("");
         let permit = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
         permit(0o444);
@@ -936,6 +982,7 @@ All MCP definitions total 428 bytes.
             let text = String::from_utf8(out).unwrap();
             assert!(text.contains("wasm_tools/mcp-docs\n"), "{text}");
             assert!(text.contains("Permission denied"), "{text}");
+            assert!(!text.contains(".DS_Store"), "{text}");
             assert!(removed.unwrap_err().contains("Permission denied"));
             assert!(home.manifest().is_file());
         }

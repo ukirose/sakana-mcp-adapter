@@ -392,7 +392,7 @@ The total is the one that `add` shows. It covers every definition whose name sta
 
 A folder is damaged if a file or a field that `list` needs is missing or invalid, or if the Wasm file does not match the hash in its name. The definitions must also have the parameter names in `[parameters.tools]`. `add` writes both from one approved definition, so this check finds a manifest that was cut at any point. If the name, the version, and the address are readable, `list` still prints them, so that the user can add the server again.
 
-`list` names a server whose folder was renamed or copied, because Sakana Code loads a folder under any name. If a server works but its folder makes `remove` refuse, `list` prints the reason and the path below the tools. `list` succeeds even if it names damaged folders. It does not know whether a module is turned off in Sakana Code (H4).
+`list` names a server whose folder was renamed or copied, because Sakana Code loads a folder under any name. It also names a folder without a manifest and a broken link, because they can stand in the way of `add`. If a server works but its folder makes `remove` refuse, `list` prints the reason and the path below the tools. `list` succeeds even if it names damaged folders. It does not know whether a module is turned off in Sakana Code (H4).
 
 Names of tools and files pass through `line` and are wrapped at 78 columns like the text in `add`. The version must be one word of at most 40 letters, digits, dots, plus signs, and hyphens. An address or a path stays on one line so that the user can copy it. Invisible characters in a path appear as codes.
 

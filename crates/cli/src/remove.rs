@@ -20,7 +20,7 @@ impl Step {
     fn run(&self) -> Result<()> {
         match self {
             Self::Move(from, to, files) => {
-                fs::rename(from, to).map_err(problem("move", from))?;
+                fs::rename(from, to).map_err(|e| nothing_removed(problem("move", from)(e)))?;
                 // Until now, another program could add a file or replace the folder.
                 let reason = match owned_files(to) {
                     Ok(moved) if moved == *files => return Ok(()),
@@ -29,11 +29,11 @@ impl Step {
                 };
                 fs::rename(to, from).map_err(|e| {
                     format!(
-                        "{reason} It is now {} and can't be moved back. {e}.",
+                        "{reason} It is now {} and can't be moved back. {e}. Move it to a safe place, because the next add deletes it. Then restart Sakana Code.",
                         to.display()
                     )
                 })?;
-                Err(format!("Cannot remove {}. {reason}", from.display()))
+                Err(refusal(from, &reason))
             }
             Self::Delete(file) => fs::remove_file(file).map_err(problem("delete", file)),
             Self::DeleteFolder(folder) => fs::remove_dir(folder).map_err(problem("delete", folder)),
@@ -47,6 +47,13 @@ fn problem<'a>(action: &'a str, path: &'a Path) -> impl FnOnce(io::Error) -> Str
 
 fn nothing_removed(reason: String) -> String {
     format!("{reason} Nothing was removed.")
+}
+
+fn refusal(folder: &Path, reason: &str) -> String {
+    format!(
+        "Cannot remove {}. {reason} Nothing was removed. To remove it by hand, move the folder out of wasm_tools and restart Sakana Code.",
+        folder.display()
+    )
 }
 
 /// The changes that delete a folder with these files.
@@ -88,7 +95,7 @@ fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
     let stage = root.join(".sakana-mcp");
     let missing = || {
         format!(
-            "{name} isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed. If the agent still has its tools, quit all instances of Sakana Code, then start it again."
+            "{name} isn't installed. Run sakana-mcp list to see what is installed. If the agent still has its tools, quit all instances of Sakana Code, then start it again."
         )
     };
     // Don't create the lock file for a wrong name.
@@ -100,12 +107,8 @@ fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
     if !exists(&path) {
         return Err(missing());
     }
-    let files = Folder::read(path.clone()).files.map_err(|reason| {
-        format!(
-            "Cannot remove {}. {reason} Nothing was removed. To remove it by hand, move the folder out of wasm_tools and restart Sakana Code.",
-            path.display()
-        )
-    })?;
+    let files = Folder::read(path.clone()).files;
+    let files = files.map_err(|reason| refusal(&path, &reason))?;
     let deletion = deletion(&stage, &files);
     let mut steps = vec![Step::Move(path, stage, files)];
     steps.extend(deletion);
@@ -115,8 +118,7 @@ fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
 /// Make the changes. The first one takes the server away from Sakana Code.
 fn finish(steps: &[Step], mut out: impl Write) -> Result<()> {
     let mut steps = steps.iter();
-    let moved = steps.by_ref().take(1).try_for_each(Step::run);
-    moved.map_err(nothing_removed)?;
+    steps.by_ref().take(1).try_for_each(Step::run)?;
     let deleted = steps.try_for_each(Step::run);
     // Like `add`, succeed if the output closes after the change.
     let _ = writeln!(
@@ -126,7 +128,7 @@ Starting a new chat isn't enough.
 Until you restart, the agent may still use the removed tools."
     );
     deleted.map_err(|e| {
-        format!("{e} The server is removed, but some of its files are left. Sakana Code doesn't load them.")
+        format!("{e} The server is removed, but files are left. Sakana Code doesn't load them. Save your own files, because the next add clears this folder.")
     })
 }
 
@@ -449,7 +451,10 @@ Until you restart, the agent may still use the removed tools.
             let error = finish(&steps, &mut out).unwrap_err();
             drop(lock);
             assert!(error.contains(reason), "{error}");
-            assert!(error.contains("Nothing was removed."), "{error}");
+            assert!(
+                error.contains("Nothing was removed. To remove it by hand,"),
+                "{error}"
+            );
             assert!(out.is_empty() && home.snapshot() == before, "{reason}");
             // `add` clears the staging folder. It must find nothing of the user there.
             home.add("new", json!([tool("a")]));
@@ -458,17 +463,35 @@ Until you restart, the agent may still use the removed tools.
     }
 
     #[test]
-    fn a_file_that_appears_during_the_deletion_survives() {
+    fn a_folder_that_cannot_go_back_is_not_called_unchanged() {
         let home = two_servers();
-        let (_lock, steps) = prepare(&home.root(), "docs").unwrap();
-        run(&steps[..1]);
-        fs::write(stage(&home).join("notes.txt"), "mine").unwrap();
-        let error = steps[1..].iter().try_for_each(Step::run).unwrap_err();
-        assert!(
-            error.contains(&stage(&home).display().to_string()),
-            "{error}"
-        );
-        assert_eq!(fs::read(stage(&home).join("notes.txt")).unwrap(), b"mine");
+        // This path leads through the folder itself, so it ends with the move.
+        let from = home.folder("mcp-docs/../mcp-docs");
+        let steps = [Step::Move(from, stage(&home), Vec::new())];
+        let mut out = Vec::new();
+        let error = finish(&steps, &mut out).unwrap_err();
+        assert!(out.is_empty());
+        assert!(!error.contains("Nothing was removed."), "{error}");
+        let stage = stage(&home);
+        assert!(error.contains(&stage.display().to_string()), "{error}");
+        assert!(error.contains("restart Sakana Code"), "{error}");
+        assert_eq!(stage.read_dir().unwrap().count(), 2);
+    }
+
+    #[test]
+    fn files_that_cannot_be_deleted_are_named_after_the_removal() {
+        let home = two_servers();
+        let (_lock, mut steps) = prepare(&home.root(), "docs").unwrap();
+        // One file is still there, so the system refuses to delete the folder.
+        steps.remove(1);
+        let mut out = Vec::new();
+        let error = finish(&steps, &mut out).unwrap_err();
+        assert!(out.starts_with(b"Removed. Quit all instances of Sakana Code"));
+        assert!(!error.contains("Nothing was removed."), "{error}");
+        let stage = stage(&home);
+        assert!(error.contains(&stage.display().to_string()), "{error}");
+        assert!(stage.join("manifest.toml").is_file());
+        assert!(home.list().starts_with("wiki (written by"));
     }
 
     #[test]
