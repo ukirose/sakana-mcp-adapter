@@ -26,7 +26,9 @@ pub(crate) fn list(root: &Path, mut out: impl Write) -> Result<()> {
     }
     let total: usize = folders.iter().flat_map(|f| &f.tools).map(|t| t.bytes).sum();
     text.push_str(&match total {
-        0 => "No MCP tools are installed.\n".into(),
+        0 if folders.iter().all(|folder| folder.foreign) => "No MCP tools are installed.\n".into(),
+        // `add` never installs a server without tools.
+        0 => "No MCP tools were found, but at least one folder can't be read.\n".into(),
         _ => format!("All MCP definitions total {total} bytes.\n"),
     });
     text.push_str(NOTE);

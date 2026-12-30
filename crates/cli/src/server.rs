@@ -11,6 +11,7 @@ use std::{
 type Result<T> = std::result::Result<T, String>;
 
 const MANIFEST: &str = "manifest.toml";
+const FOREIGN: &str = "sakana-mcp didn't write this folder.";
 // `add` can write about 90 MB, because TOML repeats the full path for every record in a default.
 // With a lower limit, a server could offer definitions that `remove` refuses.
 const MAX_BYTES: u64 = 128 << 20;
@@ -20,6 +21,8 @@ pub(crate) struct Folder {
     pub path: PathBuf,
     /// The definitions whose names start with `mcp__`. `add` counts the same ones.
     pub tools: Vec<Definition>,
+    /// Whether another program wrote the folder.
+    pub foreign: bool,
     /// The server that sakana-mcp installed here, or why there is none.
     pub server: Result<Server>,
     /// Why `remove` leaves the folder unchanged, if it does.
@@ -51,11 +54,13 @@ impl Folder {
             .as_ref()
             .map_err(String::clone)
             .and_then(|manifest| check_origin(manifest).map(|()| manifest));
+        let foreign = ours.as_ref().is_err_and(|reason| reason == FOREIGN);
         let refusal = check_folder(&path).and(ours.clone()).err();
         let server = ours.and_then(|manifest| Server::read(&path, manifest));
         Self {
             path,
             tools,
+            foreign,
             server,
             refusal,
         }
@@ -225,7 +230,7 @@ fn check_origin(manifest: &Value) -> Result<()> {
         None => field(manifest, "name")?.starts_with("@sakana-mcp/"),
     };
     if !ours {
-        return Err("sakana-mcp didn't write this folder.".into());
+        return Err(FOREIGN.into());
     }
     field(parameters, "written_by")?;
     match parameters["format"].as_u64() {
@@ -305,7 +310,6 @@ pub(crate) mod tests {
         sync::atomic::{AtomicUsize, Ordering},
     };
 
-    const FOREIGN: &str = "sakana-mcp didn't write this folder.";
     const NOTE: &str = "
 If Sakana Code was running during the last change, it may still use the old
 tools. Quit all instances, then start it again.
@@ -528,6 +532,38 @@ All MCP definitions total 428 bytes.
     }
 
     #[test]
+    fn a_folder_that_cannot_be_read_is_not_called_nothing() {
+        let none = "\nNo MCP tools are installed.\n";
+        let unread = "\nNo MCP tools were found, but at least one folder can't be read.\n";
+        let home = Home::new();
+        home.module(
+            "weather",
+            "name = '@other/weather'\n[[tools]]\nname = 'weather'\n",
+        );
+        assert!(home.list().contains(none));
+        home.add("docs", json!([tool("lookup")]));
+        let complete = fs::read_to_string(home.manifest()).unwrap();
+        let (cut, _) = complete.split_once("[[tools]]").unwrap();
+        assert!(cut.contains("written_by"));
+        for manifest in [
+            cut,
+            "",
+            "[",
+            "name = '@sakana-mcp/docs'\nversion = '9.0.0'\n[parameters]\nformat = 2\nwritten_by = 'sakana-mcp'\n",
+        ] {
+            fs::write(home.manifest(), manifest).unwrap();
+            let text = home.list();
+            assert!(text.contains(unread) && !text.contains(none), "{text}");
+        }
+        fs::remove_file(home.manifest()).unwrap();
+        assert!(home.list().contains(unread));
+        // The total is still the one that `add` shows.
+        let shown = home.add("wiki", json!([tool("read")]));
+        assert_eq!(total(&home.list()), total(&shown));
+        assert!(!home.list().contains(unread));
+    }
+
+    #[test]
     fn recorded_servers_are_listed_as_complete() {
         let home = Home::new();
         let data: BTreeMap<String, Value> =
@@ -669,13 +705,10 @@ All MCP definitions total 428 bytes.
         }
     }
 
-    #[test]
-    fn a_manifest_cut_at_any_byte_is_damaged() {
+    fn cut_the_manifest_at_every_byte(link: Link) {
         let home = Home::new();
-        home.add(
-            "docs",
-            json!([tool("list"), nested("lookup"), nested("edit")]),
-        );
+        let tools = json!([tool("list"), nested("lookup"), nested("edit")]);
+        home.install("docs", link, tools).unwrap();
         let text = fs::read_to_string(home.manifest()).unwrap();
         let writer = "written_by = \"sakana-mcp\"";
         let known = text.find(writer).unwrap() + writer.len();
@@ -693,6 +726,16 @@ All MCP definitions total 428 bytes.
         }
         fs::write(home.manifest(), &text[..text.len() - 1]).unwrap();
         assert_eq!(problem(&home), None);
+    }
+
+    #[test]
+    fn a_manifest_cut_at_any_byte_is_damaged() {
+        cut_the_manifest_at_every_byte(Link::Current);
+    }
+
+    #[test]
+    fn a_manifest_for_an_older_revision_cut_at_any_byte_is_damaged() {
+        cut_the_manifest_at_every_byte(Link::Older { end_session: true });
     }
 
     #[test]

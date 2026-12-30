@@ -194,6 +194,8 @@ pub(crate) struct Folder {
     pub path: PathBuf,
     /// The definitions whose names start with `mcp__`. `add` counts the same ones.
     pub tools: Vec<Definition>,
+    /// Whether another program wrote the folder.
+    pub foreign: bool,
     /// The server that sakana-mcp installed here, or why there is none.
     pub server: Result<Server, String>,
     /// Why `remove` leaves the folder unchanged, if it does.
@@ -402,7 +404,7 @@ If Sakana Code was running during the last change, it may still use the old
 tools. Quit all instances, then start it again.
 ```
 
-The total is the one that `add` shows. It covers every definition whose name starts with `mcp__`, in any folder in `wasm_tools`, even if the folder is damaged.
+The total is the one that `add` shows. It covers every definition whose name starts with `mcp__`, in any folder in `wasm_tools`, even if the folder is damaged. If there is no such definition, `list` prints `No MCP tools are installed.` If a folder cannot be read, it prints `No MCP tools were found, but at least one folder can't be read.` instead.
 
 A folder is damaged if a file or a field that `list` needs is missing or invalid, or if the Wasm file does not match the hash in its name. The definitions must also have the parameter names in `[parameters.tools]`. `add` writes both from one approved definition, so this check finds a manifest that was cut at any point. If the name, the version, and the address are readable, `list` still prints them, so that the user can add the server again.
 
