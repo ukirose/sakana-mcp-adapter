@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/registry
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - run: cargo fmt --check
+      - run: cargo build --locked --release -p module --target wasm32-wasip2
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked -p module --target wasm32-wasip2 -- -D warnings
+      - run: cargo test --locked --workspace --lib
+      - run: cargo test --locked -p cli --test imports --test command
+
+  e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            sha256: 81030d453a9dd7eb00b7a737b54956590f1e2a50a4e591c8fc0696ae8d42e621
+          - runner: macos-15
+            platform: darwin-aarch64
+            sha256: 7407671922befd421e3e8e8506f8eb88e9e69fa93c4c6889a06a19de97fc59f3
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cargo/registry
+          key: cargo-${{ runner.os }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+      - name: Verify and unpack Sakana Code 0.2.1
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            "https://dl.code.sakana.ai/cli/v1/${{ matrix.platform }}/0.2.1/sakana.tar.gz" -o sakana.tar.gz
+          echo "${{ matrix.sha256 }}  sakana.tar.gz" | shasum -a 256 -c -
+          mkdir release
+          tar -xzf sakana.tar.gz -C release
+          binary=$(find "$RUNNER_TEMP/release" -type f -name sakana)
+          test -x "$binary"
+          echo "SAKANA_BIN=$binary" >> "$GITHUB_ENV"
+      - run: cargo build --locked --release -p module --target wasm32-wasip2
+      - run: cargo test --locked -p cli --test e2e -- --ignored --test-threads=1

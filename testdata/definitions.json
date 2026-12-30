@@ -1,0 +1,999 @@
+{
+ "deepwiki": [
+  {
+   "name": "ask_wiki_question",
+   "description": "this text stands for the description that the server gave when it was asked for it\ntools and it has the same",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "repoName": {
+      "anyOf": [
+       {
+        "type": "string"
+       },
+       {
+        "items": {
+         "type": "string"
+        },
+        "type": "array"
+       }
+      ],
+      "description": "this text stands for the description that the server gave when it was as"
+     },
+     "question": {
+      "description": "this text stands for the description that",
+      "type": "string"
+     }
+    },
+    "required": [
+     "repoName",
+     "question"
+    ]
+   }
+  },
+  {
+   "name": "read_wiki_contents",
+   "description": "this text stands for the description that the",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "repoName": {
+      "description": "this text stands for the description that the server gave when ",
+      "type": "string"
+     }
+    },
+    "required": [
+     "repoName"
+    ]
+   }
+  },
+  {
+   "name": "read_wiki_structure",
+   "description": "this text stands for the description that the server gave w",
+   "inputSchema": {
+    "type": "object",
+    "additionalProperties": false,
+    "properties": {
+     "repoName": {
+      "description": "this text stands for the description that the server gave when ",
+      "type": "string"
+     }
+    },
+    "required": [
+     "repoName"
+    ]
+   }
+  }
+ ],
+ "ms-learn": [
+  {
+   "name": "microsoft_docs_search",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was aske\n\nfor its tools and it\nhas the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the s",
+      "type": "string",
+      "default": null
+     }
+    }
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "microsoft_docs_fetch",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it \n\nhas the same length and \nthe same lines this text stands for the description that the server gave \nwhen it was asked for its tools and it has the same length an\nthe same lines this text stands for the description that the server gave when it \nwas asked for its tools and it has the same length and the same lines this\ntext stands for the description that the server gave\n\nwhen it was aske\nfor its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same line\n\nthis text stands fo\nthe description that the server gave when it was asked for its tools and it has th\nsame length and the same lines this text stands for the de\n\nthat the server \ngave when it was asked for its tools and it has the same length a",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "description": "this text stands for the description that the s",
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ]
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "microsoft_code_sample_search",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the s\n\nlines this text stands f\nthe description that the server gave when it was asked for its tools and it has the same leng\nand the same lines this text stands for the description that th\n\nserver gave when\nit was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was aske\n\nfor its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its ",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for t",
+      "type": "string"
+     },
+     "language": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same leng",
+      "type": "string",
+      "default": null
+     }
+    },
+    "required": [
+     "query"
+    ]
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "readOnlyHint": true
+   }
+  }
+ ],
+ "huggingface": [
+  {
+   "name": "hf_whoami",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server ga",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {}
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "readOnlyHint": true,
+    "openWorldHint": false
+   }
+  },
+  {
+   "name": "hub_repo_details",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was aske",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "repo_ids": {
+      "minItems": 1,
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1
+      },
+      "description": "this text stands for the description that the server gave when it was asked for its tools and "
+     },
+     "repo_type": {
+      "description": "this text stands for the description that t",
+      "type": "string",
+      "enum": [
+       "model",
+       "dataset",
+       "space"
+      ]
+     },
+     "operations": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for th",
+      "type": "array",
+      "items": {
+       "type": "string",
+       "enum": [
+        "overview",
+        "dataset_structure",
+        "dataset_preview"
+       ]
+      }
+     },
+     "config": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines",
+      "type": "string"
+     },
+     "split": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same line",
+      "type": "string"
+     },
+     "offset": {
+      "description": "this text stands for the description that the ",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+     },
+     "limit": {
+      "description": "this text stands for the description that the server gave when it was",
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+     }
+    },
+    "required": [
+     "repo_ids"
+    ]
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "readOnlyHint": true,
+    "openWorldHint": true
+   }
+  },
+  {
+   "name": "hf_fs",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its too\n\nand it ha\nthe same length and the same lines this text stands for the description that t\nserver gave when it was asked for its tools and it has the same\nlength and the same lines this text stands for the description that\nthe server gave when it was asked for its tools and it has the same length \nand the same lines this text stands for the description that the server gave when it was asked fo\n\nits tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has\n\nthe sa\nlength and the same lines this text stands for the description \n\nthat the server gave when it was asked for its too\nand it has the same length and the same lines this text stands for the descripti\nthat the server gave when it was asked fo\nits tools and it has the sam\nlength and t\nsame lines this text stands for the description that the server ga\nwhen it was asked for its tools and it has the same length and the same lines this te\n\nstands for the description that the serve\ngave when it was asked for its tools and it has th\nsame length and the same lines this text stands for the description that the server gave when it w\nasked for its tools and it has the same length and the same lines\n\nthis text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the serv\n\ngave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines t\ntext stands for the description that the server gave when it was asked for its tools and it has the same length and the s\nlines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same lengt\nand the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines t\n\ntext stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the des",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "operations": {
+      "minItems": 1,
+      "maxItems": 30,
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "cmd": {
+         "type": "string",
+         "enum": [
+          "ls",
+          "cat",
+          "attach",
+          "stat",
+          "find",
+          "search"
+         ],
+         "description": "this text stands fo"
+        },
+        "args": {
+         "type": "array",
+         "items": {
+          "type": "string"
+         },
+         "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the "
+        }
+       },
+       "required": [
+        "cmd",
+        "args"
+       ],
+       "additionalProperties": false
+      }
+     }
+    },
+    "required": [
+     "operations"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": false,
+    "readOnlyHint": true,
+    "openWorldHint": true
+   }
+  }
+ ],
+ "context7": [
+  {
+   "name": "resolve-library-id",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the\n\nsame lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its\n\ntools and it has the \nsame length and the same lines this text stands for the description\nthat the server gave when it wa\nasked for its tools and it h\nthe same length and the same lines this text stand\nfor the description that the server gave when it was asked for its tools\nand it has the same length and the same lines this text stands \n\nfor the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for t\n\ndescription that t\nserver gave when it was asked for its tools and it has the same length and the \nsame lines this text stands for the descrip\nthat the server gave when it was asked for its tools and i\nhas the same length and the same lines this t\nstands for the description that the server gave when it was asked for its tools\nand it has the same length and the same lines this text stands for the description that th\nserver gave when it was asked for its tools and it has the same\n\nlength and the s\nlines this text stands for the description that the server g\nwhen it was asked for its tools and it has the same length an\nthe same lines this text stands for the description that the server gave when it was aske\nfor its tools and it has the same length and the same lines this text stands\n\nfor the description that the server gave when it was asked for its tools and it has the\n\nsame length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same l",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was "
+     },
+     "libraryName": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has t"
+     }
+    },
+    "required": [
+     "query",
+     "libraryName"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "openWorldHint": true,
+    "idempotentHint": true
+   }
+  },
+  {
+   "name": "query-docs",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length an\n\nthe same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has \n\nthe same length and the same lines this text stands f\n\nthe description that the server gave when it was asked for its tools and it has the same length and the same lines t\n\ntext stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "libraryId": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its t"
+     },
+     "query": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server"
+     },
+     "language": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it",
+      "type": "string"
+     },
+     "version": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked",
+      "type": "string"
+     }
+    },
+    "required": [
+     "libraryId",
+     "query"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "openWorldHint": true,
+    "idempotentHint": true
+   }
+  }
+ ],
+ "cloudflare-docs": [
+  {
+   "name": "search_cloudflare_documentation",
+   "description": "this text stands for the description\n\nthat the server gave when it was asked for its tools and it has the same length and the same lines \nthis text stands for the description that the server gave when it was asked for its tools and \nit has the same length and the same lines this text stands fo\nthe description that the server gave when it was asked for its tools and it has the same length \nand the same lines this text stands for the description that the server ga\n\nwhen it was asked for its tools and it has the same length and the \nsa",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "query": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "migrate_pages_to_workers_guide",
+   "description": "this text stands for the description that the server gave when it ",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {}
+   },
+   "annotations": {
+    "readOnlyHint": true
+   }
+  }
+ ],
+ "aws-knowledge": [
+  {
+   "name": "aws___read_documentation",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same lengt\n\nand the same lines this text stands for the description that the server gave when i\nwas asked for its tools and it has the same length and the same lines this text stands for the description that the serv\ngave when it was asked for its tools and it has the same length and the same lines this text stands\nfor the description that the server gave when it was asked for its tools and it has the same leng\n\nand the same lines this text stands for the description that the \nserver gave when it was asked\nfor its tools and it has the same length and the same lines this text stands for \n\nthe description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same le\n\nand the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for it",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "requests": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "properties": {
+        "url": {
+         "type": "string",
+         "description": "this text stands for the description that the server gave wh"
+        },
+        "max_length": {
+         "type": "integer",
+         "description": "this text stands for the descri"
+        },
+        "start_index": {
+         "type": "integer",
+         "description": "this text stands for the description that the server gave when it was asked for it"
+        }
+       },
+       "required": [
+        "url"
+       ]
+      },
+      "description": "this text stands for the description that the server g"
+     }
+    },
+    "required": []
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "aws___search_documentation",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same line\n\nthis text stands for the description that the server gave when it was asked for its tools and\n\nit has the same length and the same lines this text stands fo\nthe description that the server gave when it \nwas asked for its tools and it has the same length and the same lines this text \nstands for the description that the server gave when it was asked for i\ntools and it has the same length and the same lines this text stands for the description that the server gave \nwhen it was asked for its tools a\nit has the same length and the same line\nthis text stands for the description \nthat the server gave when it was asked for its tools and it has the same length and the sam\nlines this text stands for the description that the server gave when it\nwas asked for its tools and it has the same length and the same lines this text \n\nstands for the description that the server gave when it was asked for its tools and it has the same lengt",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "description": "this text stands for the description that the se"
+     },
+     "search_phrase": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it w"
+     },
+     "topics": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "description": "this text "
+      },
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was a"
+     }
+    },
+    "required": [
+     "search_phrase"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "aws___list_regions",
+   "description": "this text stands for the descriptio",
+   "inputSchema": {
+    "type": "object",
+    "properties": {},
+    "required": []
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "aws___get_regional_availability",
+   "description": "this text stands for the description \n\nthat the server gave when it was asked for its tools and it has the same length and \nthe same lines this text stands for the description that the server g\nwhen it was asked for its tools and it has the same leng\n\nand the same lines this text stands for the description that the server gave when it was\n\nasked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length a",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "regions": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it"
+     },
+     "resource_type": {
+      "type": "string",
+      "description": "this text stands for the description"
+     },
+     "filters": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "this text stands for the description that \n\nthe server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its too\nand it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for\nthe description that the server gave when it was aske\n\nfor its tools and it has the same length and the same lines this text stand\n\nfor the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the sam"
+     },
+     "next_token": {
+      "type": "string",
+      "description": "this text stands for the description that the ser"
+     },
+     "region": {
+      "type": "string",
+      "description": "this text stands for t"
+     }
+    },
+    "required": [
+     "resource_type"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "aws___retrieve_skill",
+   "description": "this text stands for the description that the server gave when it was asked for its \n\ntools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "file": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stand"
+     },
+     "skill_name": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the s"
+     }
+    },
+    "required": [
+     "skill_name"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "openWorldHint": false,
+    "destructiveHint": false
+   }
+  }
+ ],
+ "openai-docs": [
+  {
+   "name": "search_openai_docs",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the s",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "query": {
+      "type": "string",
+      "minLength": 1
+     },
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "cursor": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "list_openai_docs",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the descr",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "limit": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 50
+     },
+     "cursor": {
+      "type": "string"
+     }
+    }
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "fetch_openai_doc",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that th",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "url": {
+      "type": "string",
+      "minLength": 1
+     },
+     "anchor": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "list_api_endpoints",
+   "description": "this text stands for the description that the server gave when i",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {}
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false
+   }
+  },
+  {
+   "name": "get_openapi_spec",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "properties": {
+     "url": {
+      "type": "string",
+      "minLength": 1
+     },
+     "languages": {
+      "type": "array",
+      "items": {
+       "type": "string",
+       "minLength": 1
+      }
+     },
+     "codeExamplesOnly": {
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "url"
+    ]
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false
+   }
+  }
+ ],
+ "grep-app": [
+  {
+   "name": "searchGitHub",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same leng\n\nand the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length a\nthe same lines this text stands for the description that the server gave when it\nwas asked for its tools and it has the same length and th\n\nsame lines this text stand\nfor the description that the server gave when it was asked for its tools and it has \nthe same length and the same lines this text stands for the description that the server\ngave when it was asked for its tools and it has the same length and the same lines\nthis text stands for the description that the server gave when it was asked for \n\nits tools and it has the same l\nand the same lines this text stands for the description that the server gave when it was asked for its tools and it has the s\nlength and the same lines this text stands for the description that the server gave when it was as\nfor its tools and it has the same length and the same lines this text stands for the description that the server gave whe\nit was asked for its tools and it has the same length and the same lines this text stands for the description that the\n\nserver gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the\n\nsame lines this text stands for the description that the server",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text sta"
+     },
+     "matchCase": {
+      "type": "boolean",
+      "description": "this text stands for the description that t",
+      "default": false
+     },
+     "matchWholeWords": {
+      "type": "boolean",
+      "description": "this text stands for the descript",
+      "default": false
+     },
+     "useRegexp": {
+      "type": "boolean",
+      "description": "this text stands for the description that the server g",
+      "default": false
+     },
+     "repo": {
+      "type": "string",
+      "description": "this text stands for \nthe description that the server gave when it was asked for its tools and\nit has the same length and the same lines this text stands for the description that the server gave "
+     },
+     "path": {
+      "type": "string",
+      "description": "this text stands for\nthe description that the server gave when it was asked for its \ntools and it has the same length and the same lines this text stands for the description that the s"
+     },
+     "language": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "this text stands for the descri\nthat the server gave when it was asked for its tools and it has the same length and the same lines this text stan"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  }
+ ],
+ "gitmcp": [
+  {
+   "name": "match_common_libs_owner_repo_mapping",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lin",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "library": {
+      "type": "string",
+      "description": "this text stands for the description that the server gave "
+     }
+    },
+    "required": [
+     "library"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  },
+  {
+   "name": "fetch_generic_documentation",
+   "description": "this text stands for the description that the server gave when it was asked for i",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "owner": {
+      "type": "string",
+      "description": "this text stands for the description that the server g"
+     },
+     "repo": {
+      "type": "string",
+      "description": "this text stands for the d"
+     }
+    },
+    "required": [
+     "owner",
+     "repo"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  },
+  {
+   "name": "search_generic_documentation",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this te",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "owner": {
+      "type": "string",
+      "description": "this text stands for the description that the server g"
+     },
+     "repo": {
+      "type": "string",
+      "description": "this text stands for the d"
+     },
+     "query": {
+      "type": "string",
+      "description": "this text stands for the description that the s"
+     }
+    },
+    "required": [
+     "owner",
+     "repo",
+     "query"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  },
+  {
+   "name": "search_generic_code",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the d",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "owner": {
+      "type": "string",
+      "description": "this text stands for the description that the server g"
+     },
+     "repo": {
+      "type": "string",
+      "description": "this text stands for the d"
+     },
+     "query": {
+      "type": "string",
+      "description": "this text stands for the description that th"
+     },
+     "page": {
+      "type": "number",
+      "description": "this text stands for the description that the server gave when it was ask"
+     }
+    },
+    "required": [
+     "owner",
+     "repo",
+     "query"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  },
+  {
+   "name": "fetch_generic_url_content",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server ga",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "url": {
+      "type": "string",
+      "description": "this text stands for the description tha"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  }
+ ],
+ "astro-docs": [
+  {
+   "name": "search_astro_docs",
+   "description": "this text stands for the description tha",
+   "inputSchema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "this text st"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "additionalProperties": false,
+    "$schema": "http://json-schema.org/draft-07/schema#"
+   }
+  }
+ ],
+ "google-dev": [
+  {
+   "name": "search_documents",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and i\n\n\nhas the same l\n\nand the same lines this text sta\n\nfor the description that the server gave when it \n\nwas asked for its tools a\n\nit has the same length and the\n\nsame lines this \n\ntext stands for the description\n\nthat the server gave when i\n\nwas asked for its tool\n\nand it has the same length \n\nand the same lines t\n\ntext stands \n\nfor the description that the server gav\n\nwhen it was asked for its tools and it h\n\nthe same length and the same lines this text stands for \n\nthe description that the server gave when it was asked for its tools and it h\n\nthe same length and the same lines this t\n\nstands for the description that the server gave\n\nwhen it was asked for its to\n\nand it has the same length and the same lines this\n\ntext stands for the description \n\nthat the serve\n\n\ngave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same\n",
+   "inputSchema": {
+    "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same leng",
+    "properties": {
+     "query": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has ",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "answer_query",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the \n\nsame length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it\n\nwas asked for its tools and it has the same length and the same li\n",
+   "inputSchema": {
+    "description": "this text stands for the descrip",
+    "properties": {
+     "query": {
+      "description": "this text stands for the description that the server gave when it was as",
+      "type": "string"
+     }
+    },
+    "required": [
+     "query"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+   }
+  },
+  {
+   "name": "get_documents",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same",
+   "inputSchema": {
+    "description": "this text stands for the descriptio",
+    "properties": {
+     "names": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was a",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [
+     "names"
+    ],
+    "type": "object"
+   },
+   "annotations": {
+    "destructiveHint": false,
+    "idempotentHint": true,
+    "openWorldHint": false,
+    "readOnlyHint": true
+   }
+  }
+ ],
+ "exa": [
+  {
+   "name": "web_search_exa",
+   "description": "this text stands for the description that the server gave when it\n\nwas asked for its tools and it has the same length and the same lines this text stands for the description that the \nserver gave when it was asked for its tools and it has the\n\nsame length and t\nsame lines this text stands for the description that the server gave when it was asked for its tools and it has \nthe same length and the same lines this text stands for the description that the server gave when it was a\nfor its tools and it has the same length and the same lines this text stands for the",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+     "query": {
+      "type": "string",
+      "minLength": 1,
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was asked for its tools and it "
+     },
+     "numResults": {
+      "description": "this text stands for the description that the ser",
+      "type": "number"
+     },
+     "objective": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same lines this text",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096
+     }
+    },
+    "required": [
+     "query",
+     "objective"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "openWorldHint": true,
+    "idempotentHint": true
+   }
+  },
+  {
+   "name": "web_fetch_exa",
+   "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and \n\nthe same lines this text stands for the description that the server gave when \nit was asked for its tools and it has the same length and the same lines this text stands for the description that the server gave when it was as",
+   "inputSchema": {
+    "type": "object",
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "properties": {
+     "urls": {
+      "description": "this text stands for the description that the ",
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "query": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and th",
+      "type": "string"
+     },
+     "maxCharacters": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length an",
+      "type": "number",
+      "minimum": 1
+     },
+     "offset": {
+      "description": "this text stands for the description that the server gave when it was asked for its tools and it has the same length and the same",
+      "type": "integer",
+      "minimum": 0
+     }
+    },
+    "required": [
+     "urls"
+    ],
+    "additionalProperties": false
+   },
+   "annotations": {
+    "readOnlyHint": true,
+    "destructiveHint": false,
+    "openWorldHint": true,
+    "idempotentHint": true
+   }
+  }
+ ]
+}

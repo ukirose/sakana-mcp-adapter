@@ -1,0 +1,226 @@
+use crate::wasi::{
+    clocks::monotonic_clock,
+    http::{
+        outgoing_handler,
+        types::{
+            ErrorCode, Fields, FutureIncomingResponse, IncomingBody, IncomingResponse, Method,
+            OutgoingBody, OutgoingRequest, RequestOptions, Scheme,
+        },
+    },
+    io::{
+        poll::{Pollable, poll},
+        streams::{InputStream, StreamError},
+    },
+};
+use mcp::{Broken, Http, Reply, Request};
+use std::io::{self, Read};
+
+#[derive(Clone, Copy)]
+pub(crate) struct Client {
+    start: u64,
+    end: u64,
+    seconds: u16,
+}
+
+impl Client {
+    pub fn new(seconds: u16) -> Self {
+        let start = monotonic_clock::now();
+        Self {
+            start,
+            end: start.saturating_add(u64::from(seconds) * 1_000_000_000),
+            seconds,
+        }
+    }
+
+    fn left(&self) -> Result<u64, String> {
+        let left = self.end.saturating_sub(monotonic_clock::now());
+        if left == 0 {
+            Err(format!(
+                "no answer within {} s. The user can change --timeout",
+                self.seconds
+            ))
+        } else {
+            Ok(left)
+        }
+    }
+}
+
+// The host prefixes every entry with the server's module id. Keep URLs and payloads out.
+struct Transfer {
+    clock: Client,
+    status: Option<u16>,
+    bytes: usize,
+}
+
+impl Drop for Transfer {
+    fn drop(&mut self) {
+        let elapsed = monotonic_clock::now().saturating_sub(self.clock.start) / 1_000_000;
+        let status = self.status.map_or_else(|| "none".into(), |n| n.to_string());
+        crate::sakanacode::tool::host::log(
+            "info",
+            &format!(
+                "tools/call status={status} bytes={} ms={elapsed}",
+                self.bytes
+            ),
+        );
+    }
+}
+
+// WASI resources are children of the handles below them. Rust drops fields in declaration order.
+pub(crate) struct Body {
+    ready: Pollable,
+    stream: InputStream,
+    _body: IncomingBody,
+    _response: IncomingResponse,
+    _headers_ready: Pollable,
+    _future: FutureIncomingResponse,
+    timer: Pollable,
+    transfer: Transfer,
+}
+
+fn prepare(request: &Request<'_>) -> Result<OutgoingRequest, String> {
+    let headers: Vec<_> = request
+        .headers
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+        .collect();
+    let fields = Fields::from_list(&headers).map_err(|_| "invalid request headers")?;
+    let out = OutgoingRequest::new(fields);
+    let scheme = if request.at.https() {
+        Scheme::Https
+    } else {
+        Scheme::Http
+    };
+    out.set_method(&Method::Post).map_err(|_| "POST refused")?;
+    out.set_scheme(Some(&scheme))
+        .map_err(|_| "invalid scheme")?;
+    out.set_authority(Some(request.at.authority()))
+        .map_err(|_| "invalid host")?;
+    out.set_path_with_query(Some(request.at.path()))
+        .map_err(|_| "invalid path")?;
+
+    let body = out.body().map_err(|_| "cannot create request body")?;
+    let stream = body.write().map_err(|_| "cannot open request stream")?;
+    // No reader exists before handle. A blocking write here could wait forever.
+    let capacity = stream
+        .check_write()
+        .map_err(|_| "cannot check write capacity")?;
+    if capacity < request.body.len() as u64 {
+        return Err(format!("the host accepts only {capacity} request bytes"));
+    }
+    stream
+        .write(&request.body)
+        .map_err(|_| "cannot write request")?;
+    drop(stream);
+    OutgoingBody::finish(body, None).map_err(|_| "cannot close request body")?;
+    Ok(out)
+}
+
+fn transport_error(code: ErrorCode) -> Broken {
+    use ErrorCode::*;
+    match code {
+        DnsTimeout
+        | DnsError(_)
+        | DestinationNotFound
+        | DestinationUnavailable
+        | DestinationIpProhibited
+        | DestinationIpUnroutable
+        | ConnectionRefused
+        | ConnectionTimeout
+        | ConnectionLimitReached
+        | TlsCertificateError
+        // Sakana Code reports TlsProtocolError only during the handshake.
+        | TlsProtocolError => Broken::NotSent(format!("connection failed ({code:?})")),
+        _ => Broken::Unknown(format!("HTTP request failed ({code:?})")),
+    }
+}
+
+impl Http for Client {
+    type Body = Body;
+    fn send(&self, request: &Request<'_>) -> Result<Reply<Body>, Broken> {
+        let mut transfer = Transfer {
+            clock: *self,
+            status: None,
+            bytes: 0,
+        };
+        self.left().map_err(Broken::NotSent)?;
+        let timer = monotonic_clock::subscribe_instant(self.end);
+        let out = prepare(request).map_err(Broken::NotSent)?;
+        let options = RequestOptions::new();
+        let connect = self.left().map_err(Broken::NotSent)? / 2;
+        options
+            .set_connect_timeout(Some(connect))
+            .map_err(|_| Broken::NotSent("cannot set connect timeout".into()))?;
+        let future = outgoing_handler::handle(out, Some(options)).map_err(transport_error)?;
+        let headers_ready = future.subscribe();
+        let response = loop {
+            self.left().map_err(Broken::Unknown)?;
+            if let Some(result) = future.get() {
+                break result
+                    .map_err(|_| Broken::Unknown("response unavailable".into()))?
+                    .map_err(transport_error)?;
+            }
+            poll(&[&headers_ready, &timer]);
+        };
+        let status = response.status();
+        transfer.status = Some(status);
+        let content_type = response
+            .headers()
+            .get("content-type")
+            .first()
+            .map(|v| String::from_utf8_lossy(v).into_owned())
+            .unwrap_or_default();
+        let body = response
+            .consume()
+            .map_err(|_| Broken::Unknown("missing response body".into()))?;
+        let stream = body
+            .stream()
+            .map_err(|_| Broken::Unknown("missing response stream".into()))?;
+        Ok(Reply {
+            status,
+            location: None,
+            content_type,
+            body: Body {
+                ready: stream.subscribe(),
+                stream,
+                _body: body,
+                _response: response,
+                _headers_ready: headers_ready,
+                _future: future,
+                timer,
+                transfer,
+            },
+        })
+    }
+}
+
+impl Read for Body {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            self.transfer
+                .clock
+                .left()
+                .map_err(|e| io::Error::new(io::ErrorKind::TimedOut, e))?;
+            match self.stream.read(buf.len().min(65536) as u64) {
+                Ok(chunk) if chunk.is_empty() => {
+                    poll(&[&self.ready, &self.timer]);
+                }
+                Ok(chunk) => {
+                    let dest = buf
+                        .get_mut(..chunk.len())
+                        .ok_or_else(|| io::Error::other("invalid read length"))?;
+                    self.transfer.bytes += chunk.len();
+                    dest.copy_from_slice(&chunk);
+                    return Ok(chunk.len());
+                }
+                Err(StreamError::Closed) => return Ok(0),
+                Err(StreamError::LastOperationFailed(_)) => {
+                    return Err(io::Error::other("connection cut while reading"));
+                }
+            }
+        }
+    }
+}
