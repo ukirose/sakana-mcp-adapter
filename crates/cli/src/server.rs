@@ -458,6 +458,7 @@ tools. Quit all instances, then start it again.
                 "key":{"type":"string","enum":["a","b"]},
                 "tags":{"anyOf":[{"type":"array","items":{"type":"string"}},{"type":"null"}]}
             }}},
+            "filter":{"anyOf":[{"type":"object","properties":{"key":{"type":"string"}}},{"type":"null"}]},
             "options":{"type":"object","properties":{}},
             "repoName":{"anyOf":[{"type":"string"},{"type":"array","items":{"type":"string"}}]}
         }}})
