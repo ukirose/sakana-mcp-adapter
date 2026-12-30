@@ -14,6 +14,9 @@ on:
       - install.sh
       - tests/install.sh
       - crates/cli/tests/packed.rs
+      - about.toml
+      - about.hbs
+      - Cargo.lock # A new crate can bring a new licence.
 
 permissions: {}
 
@@ -76,9 +79,36 @@ jobs:
           echo "SAKANA_BIN=$binary" >> "$GITHUB_ENV"
       - run: cargo test --locked -p cli --test e2e -- --ignored --test-threads=1
 
+  # Write the licence texts of the code in the program to one file for all archives.
+  licences:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo install --locked --features cli cargo-about@0.9.3
+      - name: Write the licences, and refuse one that about.toml does not accept
+        run: cargo about generate --workspace --locked --fail about.hbs --output-file THIRD-PARTY-LICENSES.txt
+      # If a crate has no licence file, cargo-about uses a general text without the names of
+      # the authors and does not fail.
+      - name: Refuse a crate without a licence text
+        run: |
+          cargo about generate --workspace --locked --fail --format json --output-file licences.json
+          jq '[.licenses[] | select(.source_path == null).used_by[].crate.name]
+            | if . == [] then "Every crate has its licence text."
+              else error("no licence text in: " + join(", ")) end' licences.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licences
+          path: THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+
   # Build, pack, and try one program for each platform, on a runner of that platform.
   program:
-    needs: component
+    needs: [component, licences]
     strategy:
       fail-fast: false
       matrix:
@@ -108,6 +138,10 @@ jobs:
         with:
           name: component
           path: component
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
       - name: Check that this is the component built first
         run: echo "$COMPONENT_SHA256  $SAKANA_MCP_WASM" | shasum -a 256 -c -
       - name: Install musl-gcc for the C code in ring
@@ -126,7 +160,8 @@ jobs:
         run: |
           name=sakana-mcp-$TARGET
           mkdir -p "release/$name"
-          cp "target/$TARGET/release/sakana-mcp" LICENSE README.md "release/$name"
+          cp "target/$TARGET/release/sakana-mcp" LICENSE README.md \
+            licences/THIRD-PARTY-LICENSES.txt "release/$name"
           cd release
           tar -czf "$name.tar.gz" "$name"
           rm -r "$name"

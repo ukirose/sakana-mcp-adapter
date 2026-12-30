@@ -508,12 +508,13 @@ The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_C
 | 4. 0.1 | Provide builds for macOS and Linux on arm64 and x86_64, with static Linux binaries. Build and test the Wasm component first. Verify that the finished program writes those exact bytes. Provide `install.sh`, checksums, build attestation, and verification instructions in the README. Manually perform a search and a read on one server of each revision. Record the tool names and test date in the README. |
 | 5. Login | Establish how the program and the module can each obtain access without sharing a secret. See the open question below. |
 
-**Step 4 so far.** There is no release and no tag. The files that make a release exist. `.github/workflows/release.yml` runs for a tag `v*`. It also runs as a dry run on pull requests that change release files and when a maintainer starts it.
+**Step 4 so far.** There is no release and no tag. The repository has the files for the first release. `.github/workflows/release.yml` runs for a tag `v*`. It also runs as a dry run on pull requests that change its files or `Cargo.lock`, and when a maintainer starts it.
 
 | Job | What it does |
 |---|---|
 | `component` | Builds the Wasm component once. Runs the library tests and the `command`, `imports`, and `e2e` tests with it on Linux. |
-| `program` | Runs on macOS and Linux, on arm64 and x86_64. Tests `install.sh`. Builds the program with the component from the first job and packs it with `LICENSE` and `README.md`. Installs the archive with `install.sh`, checks `--version`, and runs `add` against a mock MCP server. The Wasm file that `add` writes must have the same bytes as the component. On Linux, the program must also run in a root folder that holds nothing else. |
+| `licences` | Writes `THIRD-PARTY-LICENSES.txt` with cargo-about. Fails for a licence that `about.toml` does not accept and for a crate without a licence text. A part written by hand covers the libraries that come with the Rust compiler. |
+| `program` | Runs on macOS and Linux, on arm64 and x86_64. Tests `install.sh`. Builds the program with the component from the first job and packs it with `LICENSE`, `README.md`, and `THIRD-PARTY-LICENSES.txt`. Installs the archive with `install.sh`, checks `--version`, and runs `add` against a mock MCP server. The Wasm file that `add` writes must have the same bytes as the component. On Linux, the program must also run in a root folder that holds nothing else. |
 | `checksums` | Collects the four archives, `SHA256SUMS`, and `install.sh`. |
 | `attest` and `draft` | Run only for a pushed tag that matches the version in `Cargo.toml`. They attest the archives and create a draft release. They have never run. |
 

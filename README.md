@@ -87,7 +87,7 @@ If the server changes a tool description later, the model still sees the text yo
 
 ## Install a release
 
-**There's no release yet, so there's nothing to download.** The files that will make one exist: [install.sh](install.sh) and a [workflow](.github/workflows/release.yml) that builds `sakana-mcp` for macOS and Linux on arm64 and x86_64.
+**There's no release yet, so there's nothing to download.** This repository has the files for the first one: [install.sh](install.sh) and a [workflow](.github/workflows/release.yml) that builds `sakana-mcp` for macOS and Linux on arm64 and x86_64. Each archive also has the licences of the code in the program, in `THIRD-PARTY-LICENSES.txt`.
 
 ```sh
 sh install.sh [VERSION] [--dir FOLDER]
