@@ -3,7 +3,7 @@ use std::io::{self, BufReader, Read};
 /// Dispatch at the blank line, even if the server never sends the next byte.
 pub(crate) fn first<T>(
     body: impl Read,
-    parse: impl Fn(&[u8]) -> Option<T>,
+    mut parse: impl FnMut(&[u8]) -> Option<T>,
 ) -> io::Result<Option<T>> {
     let mut line = Vec::new();
     let mut data = Vec::new();

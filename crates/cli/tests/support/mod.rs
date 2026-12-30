@@ -194,6 +194,14 @@ impl Request {
         }
     }
 
+    /// JSON-RPC method, `response` for an answer to the server, or the HTTP method.
+    pub fn name(&self) -> &str {
+        if self.json.is_null() {
+            return self.first_line.split(' ').next().unwrap();
+        }
+        self.json["method"].as_str().unwrap_or("response")
+    }
+
     pub fn header(&self, key: &str) -> &str {
         let values: Vec<_> = self.headers.iter().filter(|(k, _)| k == key).collect();
         assert_eq!(values.len(), 1, "{key}: {:?}", self.headers);
