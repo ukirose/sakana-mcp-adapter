@@ -85,6 +85,32 @@ When `add` finishes, it prints the folder path. To remove every tool from that s
 
 If the server changes a tool description later, the model still sees the text you approved. To get the new descriptions, remove the tools and run `add` again.
 
+## Install a release
+
+**There's no release yet, so there's nothing to download.** The files that will make one exist: [install.sh](install.sh) and a [workflow](.github/workflows/release.yml) that builds `sakana-mcp` for macOS and Linux on arm64 and x86_64.
+
+```sh
+sh install.sh [VERSION] [--dir FOLDER]
+```
+
+`install.sh` gets the program for your computer from the latest release or from `VERSION`. It checks the checksum before it unpacks anything, then puts `sakana-mcp` in `~/.local/bin` or in `FOLDER`. It doesn't use `sudo` or change your shell profile. If something goes wrong, it says so and leaves nothing behind. That's what happens today because it finds no release.
+
+## Check a download
+
+There's no release yet, so you can't run these checks today. They're for an archive that you download yourself. Put it in the same folder as `SHA256SUMS` from the same release.
+
+The checksum shows that the archive arrived intact. `install.sh` checks it for you. On Linux, you can use `sha256sum -c` instead of `shasum -a 256 -c`.
+
+```sh
+grep sakana-mcp-aarch64-apple-darwin.tar.gz SHA256SUMS | shasum -a 256 -c
+```
+
+The attestation shows that a workflow in this repository built the archive. `install.sh` doesn't check it. You need the [GitHub CLI](https://cli.github.com) and a GitHub login.
+
+```sh
+gh attestation verify sakana-mcp-aarch64-apple-darwin.tar.gz --repo ukirose/sakana-mcp-adapter
+```
+
 ## Design and progress
 
 [docs/architecture.md](docs/architecture.md) explains the design decisions and test results. [Section 12](docs/architecture.md#12-steps-proof-later) lists the implementation steps and shows which are complete.

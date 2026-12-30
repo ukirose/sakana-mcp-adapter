@@ -477,7 +477,7 @@ The host prefixes each log entry with the module ID. The module records only the
 | A project that tries to add a server | `sakana-mcp` reads no project files. | |
 | The agent running `sakana-mcp add` | In the standard permission mode, the agent cannot write to the installation folder. | With full access, the agent can already write there. |
 | The module itself | **Run.** With plain `std`, the component imports no file or socket operations. A test compares the built component with a list of allowed imports. A single call to `std::fs` would add Wasm filesystem imports. | |
-| A modified download | The README currently describes building from source. In step 4, `install.sh` will check the checksum, and the documentation will explain how to verify the build attestation. | Attestation verification will protect only users who perform it. |
+| A modified download | There is no release yet, and the README describes building from source. `install.sh` checks the checksum before it unpacks. The README explains how to verify the build attestation. | The checksum comes from the same release as the archive. Attestation verification protects only users who perform it. |
 
 ## 12. Steps, proof, later
 
@@ -507,6 +507,17 @@ The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_C
 | 3. `add`, `sync`, `list`, `remove` | Keep the check that each of the 35 definitions reaches the model as approved or is excluded for the reason the test specifies. Test interruption at every point in the write sequence, two concurrent commands, and a Sakana Code process that starts during a change. Test damaged and foreign folders. |
 | 4. 0.1 | Provide builds for macOS and Linux on arm64 and x86_64, with static Linux binaries. Build and test the Wasm component first. Verify that the finished program writes those exact bytes. Provide `install.sh`, checksums, build attestation, and verification instructions in the README. Manually perform a search and a read on one server of each revision. Record the tool names and test date in the README. |
 | 5. Login | Establish how the program and the module can each obtain access without sharing a secret. See the open question below. |
+
+**Step 4 so far.** There is no release and no tag. The files that make a release exist. `.github/workflows/release.yml` runs for a tag `v*`. It also runs as a dry run on pull requests that change release files and when a maintainer starts it.
+
+| Job | What it does |
+|---|---|
+| `component` | Builds the Wasm component once. Runs the library tests and the `command`, `imports`, and `e2e` tests with it on Linux. |
+| `program` | Runs on macOS and Linux, on arm64 and x86_64. Tests `install.sh`. Builds the program with the component from the first job and packs it with `LICENSE` and `README.md`. Installs the archive with `install.sh`, checks `--version`, and runs `add` against a mock MCP server. The Wasm file that `add` writes must have the same bytes as the component. On Linux, the program must also run in a root folder that holds nothing else. |
+| `checksums` | Collects the four archives, `SHA256SUMS`, and `install.sh`. |
+| `attest` and `draft` | Run only for a pushed tag that matches the version in `Cargo.toml`. They attest the archives and create a draft release. They have never run. |
+
+The manual search and read on one server of each revision remain open, and so does the CI below.
 
 **CI planned for step 4.** The plan calls for the full automated test suite on Linux and macOS and for testing with the released `sakana` from its own installer. Developers will still have no need to build Sakana Code. Locally, they can run the native tests for the part they change.
 

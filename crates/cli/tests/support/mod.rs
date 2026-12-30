@@ -39,7 +39,7 @@ impl Home {
         self.0.join(dir).join("ai.sakana.sakanacode")
     }
 
-    fn run(&self, cmd: &mut Command, input: &str, base_url: &str) -> String {
+    pub fn run(&self, cmd: &mut Command, input: &str, base_url: &str) -> String {
         let stdout = self.0.join("stdout");
         let stderr = self.0.join("stderr");
         let child = cmd

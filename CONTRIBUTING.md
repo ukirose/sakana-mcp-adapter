@@ -41,6 +41,23 @@ cargo test --locked -p cli --test e2e -- --ignored --test-threads=1
 
 These tests run the real Sakana Code with a temporary directory as `HOME`. They mock the MCP server and model API. They never touch your Sakana Code settings or call a real model. CI runs them on Linux and macOS.
 
+### Release files
+
+These tests run `install.sh` with a temporary `HOME` and a local folder instead of GitHub.
+
+```sh
+shellcheck install.sh tests/install.sh
+sh tests/install.sh
+```
+
+[release.yml](.github/workflows/release.yml) builds and tests the files of a release on macOS and Linux. On a PR that changes the workflow, `install.sh`, or their tests, it's a dry run that signs and publishes nothing. A maintainer can also start a dry run for any branch in the **Actions** tab.
+
+There's no release yet. This is how a maintainer makes one.
+
+1. Set the version in [Cargo.toml](Cargo.toml), and rename `Unreleased` in [CHANGELOG.md](CHANGELOG.md) to that version. Update every text that says there's no release.
+2. Push a tag that matches the version, such as `v0.1.0`. The workflow attests the archives and creates a draft release. These two jobs have never run.
+3. Check the draft, then publish it.
+
 ## What to preserve
 
 - Keep the four guarantees in the [README](README.md). If your change affects any of them, say which ones in the PR.
