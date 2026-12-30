@@ -101,7 +101,10 @@ crates/cli/       the program sakana-mcp, holds the Wasm bytes
   define.rs       MCP tool to Approved
   folder.rs       manifest.toml, lock, and folder rename
   ask.rs          tool selection, preview, and approval
-  lib.rs          add. Step 3 will add sync, list, and remove
+  server.rs       reads and checks the folders in wasm_tools for list and remove
+  list.rs         the text of list
+  remove.rs       one rename, then the deletions
+  lib.rs          add and the program arguments. Step 3 will add sync
   main.rs         process arguments and exit status
 wit/              Sakana Code interfaces, with commit and licence
 testdata/         recorded definitions
@@ -179,7 +182,29 @@ impl Add {
 }
 ```
 
-Step 2 will add `Link` with variants `Current` and `Older { end_session: bool }`. `discover` will return `Found { link, tools }` on success, and `call` will take a `Link`. Step 3 will add `Server` to read and write installed modules for `sync`, `list`, and `remove`.
+Step 2 will add `Link` with variants `Current` and `Older { end_session: bool }`. `discover` will return `Found { link, tools }` on success, and `call` will take a `Link`.
+
+`list` and `remove` read installed modules through one function, `Folder::read`. It parses each manifest once and returns these types. It ignores fields that it does not know, so a later version can add fields.
+
+```rust
+// crates/cli/src/server.rs
+pub(crate) struct Folder {
+    pub path: PathBuf,
+    /// The definitions whose names start with `mcp__`, in any module.
+    pub tools: Vec<Tool>,
+    /// The installed server, or why there is none.
+    pub server: Result<Server, String>,
+    /// The files that `remove` deletes, or why it leaves the folder unchanged.
+    pub files: Result<Vec<String>, String>,
+}
+pub(crate) struct Server { pub name: String, pub version: String, pub endpoint: Endpoint }
+pub(crate) struct Tool { pub name: String, pub bytes: usize }
+pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>, String>;
+```
+
+`server` and `files` answer different questions. A server with an extra file in its folder works, but `remove` must not delete that file. A server without its Wasm file does not work, but `remove` can still delete it.
+
+`add` reads the other manifests with its own code in `folder.rs`. It counts bytes the same way, and a test compares both totals. `sync` will add the full definitions to these types.
 
 `define` parses each schema into `Field` and `Kind` and generates the definition for Sakana Code from that representation. The parser rejects values such as negative lengths and `enum` values of the wrong type. `Field.nullable` records whether the type allows null.
 
@@ -248,14 +273,26 @@ Under the lock, `add` rechecks the destination, duplicate names, and the total b
 
 `add` clears and recreates `.sakana-mcp` beside `wasm_tools`. It writes the Wasm file and the manifest there and calls `sync_all` on each file. It checks the destination once more and moves the complete folder into `wasm_tools` with one rename. Sakana Code cannot see a partly written module. File errors identify the operation and path and state that nothing was added.
 
-**Planned for step 3.** The commands that change installed modules will share the lock and make each change visible with one rename.
+**Removing.** `remove` takes the lock that `add` takes and checks the folder under the lock. Then it makes these changes in order.
 
-| Command | Planned write sequence |
-|---|---|
-| `sync` | Write the new Wasm file beside the old one. Rename the new manifest over the old manifest. Keep the old Wasm file until `remove` runs because a Sakana Code process may be starting and about to read it. |
-| `remove` | Move the folder out of `wasm_tools`, then delete the files that `sakana-mcp` owns. |
+1. Delete what an interrupted `add` or `remove` left in `.sakana-mcp`.
+2. Move the server's folder from `wasm_tools` to `.sakana-mcp` with one rename.
+3. Delete the files in it, then the empty folder.
 
-Step 3 will also add checks for damaged and foreign folders. The commands will report the path and leave a server folder unchanged if it is a symbolic link, contains unknown files, has a `written_by` value other than `sakana-mcp`, or uses a different `format`. The current `add` does not perform these checks on other modules.
+Sakana Code does not look in `.sakana-mcp`. A process that starts during the change finds the complete server or none. A process that has read the manifest but not yet the Wasm file skips the server. If `remove` is interrupted, the next `remove` or `add` deletes the rest.
+
+`remove` deletes a folder only if `sakana-mcp` wrote everything in it. It changes nothing and reports the path and the reason in these cases.
+
+- The configuration root, `wasm_tools`, the folder, the lock file, or `.sakana-mcp` is a symbolic link.
+- The folder contains anything except the manifest and Wasm files with a name from `sakana-mcp`. Both must be regular files.
+- `written_by` is not `sakana-mcp`, or `format` is not 1.
+- The manifest is missing, larger than 32 MiB, not UTF-8, or not TOML. `remove` cannot tell who wrote such a folder.
+
+`add` accepts at most 64 KiB of definitions, but their manifest can reach about 15 MB because TOML repeats the full path of every nested field. The limit of 32 MiB must stay above that size. Otherwise a server could offer definitions that `add` accepts and `remove` refuses.
+
+`add` does not perform these checks on other modules.
+
+**Planned for step 3.** `sync` will share the lock and make its change visible with one rename. It will write the new Wasm file beside the old one and rename the new manifest over the old manifest. It will keep the old Wasm file until `remove` runs because a Sakana Code process may be starting and about to read it.
 
 ## 7. Adding, syncing, removing
 
