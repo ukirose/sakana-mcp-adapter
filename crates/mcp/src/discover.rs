@@ -1,5 +1,5 @@
 use crate::{
-    Broken, Endpoint, Http, Link, Request,
+    Broken, Endpoint, Http, Link, Object, Request,
     older::{Failure, REVISIONS, Session},
     wire::{Fault, Operation, REVISION},
 };
@@ -184,8 +184,31 @@ fn list(
             .get_mut("tools")
             .filter(|v| v.is_array())
             .ok_or_else(|| Error::Failed("The server didn't return a list of tools.".into()))?;
-        let items: Vec<Tool> = serde_json::from_value(list.take())
+        let items: Vec<Object<Tool>> = serde_json::from_value(list.take())
             .map_err(|_| Error::Failed("The server returned an invalid tool list.".into()))?;
+        if tools.len() + items.len() > 500 {
+            return Err(Error::Failed(
+                "The server lists more than 500 tools.".into(),
+            ));
+        }
+        for Object(tool) in items {
+            if !names.insert(tool.name.clone()) {
+                return Err(Error::Failed(format!(
+                    "The server listed the tool {:?} more than once.",
+                    tool.name
+                )));
+            }
+            tools.push(tool);
+        }
+        cursor = match result.get_mut("nextCursor").map(Value::take) {
+            None => None,
+            Some(Value::String(s)) => Some(s),
+            _ => {
+                return Err(Error::Failed(
+                    "The server returned an invalid nextCursor.".into(),
+                ));
+            }
+        };
         match result.get("resultType") {
             _ if session.is_some() => (),
             None if first => return Err(Error::Older(String::new())),
@@ -196,28 +219,8 @@ fn list(
                 ));
             }
         }
-        if tools.len() + items.len() > 500 {
-            return Err(Error::Failed(
-                "The server lists more than 500 tools.".into(),
-            ));
-        }
-        for tool in items {
-            if !names.insert(tool.name.clone()) {
-                return Err(Error::Failed(format!(
-                    "The server listed the tool {:?} more than once.",
-                    tool.name
-                )));
-            }
-            tools.push(tool);
-        }
-        match result.get_mut("nextCursor").map(Value::take) {
-            None => return Ok(tools),
-            Some(Value::String(s)) => cursor = Some(s),
-            _ => {
-                return Err(Error::Failed(
-                    "The server returned an invalid nextCursor.".into(),
-                ));
-            }
+        if cursor.is_none() {
+            return Ok(tools);
         }
     }
     Err(Error::Failed(

@@ -12,10 +12,12 @@
 mod render;
 mod settings;
 
-#[cfg(target_os = "wasi")]
+// The tests cover the error codes of the host. Everything else here needs WASI.
+#[cfg(any(target_os = "wasi", test))]
+#[cfg_attr(test, allow(dead_code))]
 mod wasi_http;
 
-#[cfg(target_os = "wasi")]
+#[cfg(any(target_os = "wasi", test))]
 wit_bindgen::generate!({ path: "../../wit", world: "tool-module-wasi", generate_all });
 
 #[cfg(target_os = "wasi")]

@@ -13,7 +13,8 @@ const NEWEST: &str = "2025-11-25";
 /// The revisions that begin with `initialize`.
 pub(crate) const REVISIONS: [&str; 3] = [NEWEST, "2025-06-18", "2025-03-26"];
 
-/// How to call a server. Its manifest contains this.
+/// How to call a server. Its manifest contains this. Inside an `Object`, an array cannot
+/// take the place of the fields of `Older` either.
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase", deny_unknown_fields)]
 pub enum Link {
@@ -177,7 +178,7 @@ mod tests {
     struct Body {
         data: Cursor<Vec<u8>>,
         gate: Option<u64>,
-        lost: bool,
+        broken: Option<io::ErrorKind>,
         seen: Seen,
     }
     impl Read for Body {
@@ -187,9 +188,9 @@ mod tests {
             }
             let large = self.data.get_ref().len() > 65536;
             let n = if large { buf.len() } else { buf.len().min(1) };
-            match self.data.read(&mut buf[..n])? {
-                0 if self.lost => Err(io::Error::other("connection lost")),
-                n => Ok(n),
+            match (self.data.read(&mut buf[..n])?, self.broken) {
+                (0, Some(kind)) => Err(io::Error::new(kind, "stopped")),
+                (n, _) => Ok(n),
             }
         }
     }
@@ -201,7 +202,7 @@ mod tests {
         revision: &'static str,
         session: Option<String>,
         answers: RefCell<Vec<(&'static str, Answer)>>,
-        lost: bool,
+        broken: Option<io::ErrorKind>,
         seen: Seen,
     }
 
@@ -211,7 +212,7 @@ mod tests {
                 revision,
                 session: session.map(Into::into),
                 answers: RefCell::default(),
-                lost: false,
+                broken: None,
                 seen: Seen::default(),
             }
         }
@@ -317,7 +318,7 @@ mod tests {
                 body: Body {
                     data: Cursor::new(body),
                     gate: first.map(|n| n as u64 + 2),
-                    lost: self.lost,
+                    broken: self.broken,
                     seen: self.seen.clone(),
                 },
             })
@@ -454,15 +455,25 @@ mod tests {
         let list = |id: u32, rest: &str| {
             format!(r#"{{"jsonrpc":"2.0","id":{id},"result":{{"tools":[]{rest}}}}}"#)
         };
+        let tools = |names: Vec<String>| {
+            let tools: Vec<_> = names.iter().map(|name| json!({"name":name})).collect();
+            json!({"jsonrpc":"2.0","id":1,"result":{"tools":tools}}).to_string()
+        };
         for body in [
             "{".into(),
             String::new(),
             list(1, r#","resultType":"later""#),
+            list(1, r#","nextCursor":2"#),
+            list(1, r#","nextCursor":null"#),
+            tools(vec!["a".into(), "a".into()]),
+            tools((0..501).map(|n| n.to_string()).collect()),
             r#"{"jsonrpc":"2.0","id":1,"result":{}}"#.into(),
         ] {
-            let server = Server::new("2025-06-18", None).on("probe", 200, JSON, body);
-            assert!(server.discover().is_err());
-            assert_eq!(server.names(), ["probe"]);
+            let server = Server::new("2025-06-18", None).on("probe", 200, JSON, body.clone());
+            let found = server.discover();
+            let start = &body[..body.len().min(90)];
+            assert!(found.is_err(), "{start} {found:?}");
+            assert_eq!(server.names(), ["probe"], "{start}");
         }
         let complete = list(1, r#","resultType":"complete","nextCursor":"2""#);
         for (status, body) in [
@@ -477,6 +488,79 @@ mod tests {
                 .on("probe", status, JSON, body);
             assert!(server.discover().is_err());
             assert_eq!(server.names(), ["probe", "probe"]);
+        }
+    }
+
+    #[test]
+    fn an_array_is_not_an_error_object() {
+        let error = |id: u32| {
+            let data = r#"{"supported":["2025-06-18"]}"#;
+            format!(r#"{{"jsonrpc":"2.0","id":{id},"error":[-32022,"details",{data}]}}"#)
+        };
+        let server = Server::new("2025-06-18", None).on("probe", 200, JSON, error(1));
+        assert!(
+            server
+                .discover()
+                .unwrap_err()
+                .contains("invalid JSON-RPC error")
+        );
+        assert_eq!(server.names(), ["probe"]);
+        let server = Server::new("2025-06-18", None).on("initialize", 200, JSON, error(0));
+        let reason = "initialize: invalid JSON-RPC error";
+        assert_eq!(server.call(true), not_sent(reason, None));
+        // A tool in the list, a result, and the content of a result.
+        for (name, body) in [
+            (
+                "tools/list",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[["lookup",{}]]}}"#,
+            ),
+            (
+                "tools/list",
+                r#"{"jsonrpc":"2.0","id":1,"result":[[{"name":"lookup"}]]}"#,
+            ),
+            (
+                "tools/call",
+                r#"{"jsonrpc":"2.0","id":1,"result":[false,[]]}"#,
+            ),
+            (
+                "tools/call",
+                r#"{"jsonrpc":"2.0","id":1,"result":{"content":[["text","found"]]}}"#,
+            ),
+        ] {
+            let server = Server::new("2025-06-18", None).on(name, 200, JSON, body);
+            if name == "tools/list" {
+                assert!(server.discover().is_err(), "{body}");
+            } else {
+                let report = server.call(true);
+                assert!(
+                    matches!(report, Report::Unknown { .. }),
+                    "{body} {report:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_answer_counts_toward_the_budget_of_add() {
+        let list = r#"{"jsonrpc":"2.0","id":1,"result":{"tools":[]}}"#;
+        let error = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32000,"message":"no"}}"#;
+        for (status, first) in [
+            (200, list),
+            (400, error),
+            (400, "{"),
+            (422, "{"),
+            (400, "[]"),
+        ] {
+            // Two answers of 2.5 MiB exceed the 4 MiB for all of them.
+            let large = |body: &str| format!("{body}{}", " ".repeat(5 << 19));
+            let server = Server::new("2025-06-18", None)
+                .on("probe", status, JSON, large(first))
+                .on("tools/list", 200, JSON, large(list));
+            let found = server.discover();
+            assert!(
+                found.as_ref().is_err_and(|e| e.contains("byte limit")),
+                "{status} {first} {found:?}"
+            );
         }
     }
 
@@ -753,6 +837,21 @@ mod tests {
             server.names(),
             ["initialize", "notifications/initialized", "tools/call"]
         );
+        // Only the reason of an expired deadline stands alone.
+        for (kind, reason) in [
+            (io::ErrorKind::TimedOut, "stopped"),
+            (io::ErrorKind::Other, "HTTP 200, stopped"),
+        ] {
+            let mut server = Server::new("2025-06-18", None).on("tools/call", 200, JSON, "{");
+            server.broken = Some(kind);
+            assert_eq!(
+                server.call(true),
+                Report::Unknown {
+                    reason: reason.into(),
+                    message: None
+                }
+            );
+        }
     }
 
     #[test]
@@ -900,6 +999,8 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"found"}]}}"#;
         let mut body = String::from("event: ping\ndata: ping\n\n");
         for message in [
+            r#"{"id":7,"method":"ping"}"#,
+            r#"{"jsonrpc":"1.0","id":7,"method":"ping"}"#,
             r#"{"jsonrpc":"2.0","method":"ping"}"#,
             r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#,
             r#"{"jsonrpc":"2.0","id":1.5,"method":"ping"}"#,
@@ -952,11 +1053,11 @@ mod tests {
     fn a_stream_cut_at_any_byte_is_never_a_result() {
         let hello = "event: message\nid: 1\ndata: {\"jsonrpc\":\"2.0\",\"id\":0,\"result\":{\"protocolVersion\":\"2025-06-18\",\"capabilities\":{\"tools\":{}}}}\n\n";
         let result = "id: 1\ndata: \n\ndata: {\"jsonrpc\":\"2.0\",\"id\":\"\u{9b5a}\",\"method\":\"ping\"}\n\nevent: message\ndata: [{\"jsonrpc\":\"2.0\",\ndata: \"id\":1,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"\u{9b5a}\"}]}}]\n\n";
-        for lost in [false, true] {
+        for broken in [None, Some(io::ErrorKind::Other)] {
             for n in 0..=hello.len() {
                 let body = &hello.as_bytes()[..n];
                 let mut server = Server::new("2025-06-18", None).on("initialize", 200, SSE, body);
-                server.lost = lost;
+                server.broken = broken;
                 let report = server.call(true);
                 let left = server.names().contains(&"tools/call");
                 assert_eq!(left, n == hello.len());
@@ -965,7 +1066,7 @@ mod tests {
             for n in 0..=result.len() {
                 let body = &result.as_bytes()[..n];
                 let mut server = Server::new("2025-06-18", None).on("tools/call", 200, SSE, body);
-                server.lost = lost;
+                server.broken = broken;
                 let report = server.call(true);
                 let done = matches!(report, Report::Done { .. });
                 assert_eq!(done, n == result.len());

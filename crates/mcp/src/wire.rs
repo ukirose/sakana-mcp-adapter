@@ -1,5 +1,8 @@
 use crate::{Endpoint, sse};
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeOwned, Error},
+};
 use serde_json::{Map, Value, json};
 use std::io::{self, Read};
 
@@ -50,6 +53,19 @@ pub trait Http {
     type Body: Read;
     /// Hand the request to the transport exactly once.
     fn send(&self, request: &Request<'_>) -> Result<Reply<Self::Body>, Broken>;
+}
+
+/// A struct that comes from an object. Serde alone would also fill it from an array.
+/// Every struct that a server or a manifest supplies is read through this.
+pub struct Object<T>(pub T);
+
+impl<'de, T: DeserializeOwned> Deserialize<'de> for Object<T> {
+    fn deserialize<D: Deserializer<'de>>(source: D) -> Result<Self, D::Error> {
+        let map = Map::deserialize(source)?;
+        T::deserialize(Value::Object(map))
+            .map(Self)
+            .map_err(D::Error::custom)
+    }
 }
 
 #[derive(Deserialize)]
@@ -194,17 +210,18 @@ impl<B: Read> Reply<B> {
         let response = if events {
             sse::first(&mut reader, |bytes| {
                 decode(bytes, id, false, ping).ok().flatten()
-            })?
+            })
         } else {
             let mut bytes = Vec::new();
-            reader.read_to_end(&mut bytes)?;
-            if reader.limit() == 0 {
-                None
-            } else {
-                decode(&bytes, id, true, ping)?
+            match reader.read_to_end(&mut bytes) {
+                Ok(_) if reader.limit() == 0 => Ok(None),
+                Ok(_) => decode(&bytes, id, true, ping),
+                Err(e) => Err(e),
             }
         };
+        // Even an answer that nobody can read uses up the budget.
         *left = reader.limit().saturating_sub(1);
+        let response = response?;
         if response.is_none() && reader.limit() == 0 {
             return Err(io::Error::other("response exceeds the byte limit"));
         }
@@ -264,7 +281,9 @@ fn decode(
         single => vec![single],
     };
     for mut message in messages {
-        if message.get("method").and_then(Value::as_str) == Some("ping")
+        let valid_version = message.get("jsonrpc").and_then(Value::as_str) == Some("2.0");
+        if valid_version
+            && message.get("method").and_then(Value::as_str) == Some("ping")
             && let Some(id) = message.get("id")
             && (id.is_string() || id.is_i64() || id.is_u64())
         {
@@ -275,7 +294,7 @@ fn decode(
         {
             continue;
         }
-        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        if !valid_version {
             return Err(io::Error::other("invalid JSON-RPC version"));
         }
         let Some(map) = message.as_object_mut() else {
@@ -284,7 +303,7 @@ fn decode(
         match (map.remove("result"), map.remove("error")) {
             (Some(result), None) if result.is_object() => return Ok(Some(Ok(result))),
             (None, Some(error)) => {
-                let fault = serde_json::from_value(error)
+                let Object(fault) = serde_json::from_value(error)
                     .map_err(|_| io::Error::other("invalid JSON-RPC error"))?;
                 return Ok(Some(Err(fault)));
             }

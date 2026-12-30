@@ -188,7 +188,7 @@ impl Add {
 
 ## 6. The folder of one server
 
-`wasm_tools/mcp-deepwiki/` contains `manifest.toml` and a Wasm file named after its contents. The Wasm component is about 318 KB. The filename below is for one build. A change to the component can change the filename.
+`wasm_tools/mcp-deepwiki/` contains `manifest.toml` and a Wasm file named after its contents. The Wasm component is about 317 KB. The filename below is for one build. A change to the component can change the filename.
 
 ```toml
 # Written by sakana-mcp 0.1.0. Do not edit.
@@ -392,14 +392,14 @@ OpenAI documents that the same API makes a definition without `strict` strict wh
 | Error -32020 or -32021 with HTTP 200 or 400 | Show the code and message. Only servers that know the current revision send these codes. |
 | Other JSON-RPC error with HTTP 200 or 400 | Start the older handshake on the first page. On a later page, show the code and message. |
 | HTTP 400 without a JSON-RPC error | Start the older handshake on the first page. On a later page, stop and report the failure. |
-| Other HTTP status except 200, or an invalid response | Stop and report the failure. |
+| Other HTTP status except 200, or an invalid response | Stop and report the failure. A list with a tool name twice, more than 500 tools, or an invalid `nextCursor` is invalid, with or without `resultType`. |
 | HTTP 200 with a valid tool list but no `resultType` | Start the older handshake on the first page. On a later page, report an incomplete list. |
 | HTTP 200 with a valid tool list and `resultType: complete` | Read the remaining pages and return the complete list. |
 | Any other `resultType` | Report an incomplete list. |
 
 An error only suggests an older server. The answer to `initialize` decides. If the handshake fails, `add` shows the first error and the reason for the failed handshake.
 
-**Pages.** Pass `nextCursor` to the next request unchanged, even when empty. Stop when the response omits `nextCursor`. A present cursor must be a string. The limits across all pages are 20 pages, 500 tools, and a response budget of 4 MiB. With an older server, the budget also covers the first answer and the answer to `initialize`.
+**Pages.** Pass `nextCursor` to the next request unchanged, even when empty. Stop when the response omits `nextCursor`. A present cursor must be a string. The limits across all pages are 20 pages, 500 tools, and a response budget of 4 MiB. With an older server, the budget also covers the first answer and the answer to `initialize`. An answer that the reader rejects counts too.
 
 `crates/cli/src/http.rs` sets one deadline for all requests and all body reads. On timeout, the program reports "Listing tools took longer than 60 seconds." An incomplete list or a duplicate tool name fails discovery. The program writes nothing in either case.
 
@@ -434,11 +434,11 @@ If the server ends the session between the handshake and `tools/call`, MCP requi
 
 **Reading a response.** Read an event stream if the content type identifies one. Otherwise read JSON. If parsing fails, replace unpaired UTF-16 surrogate escapes with U+FFFD and parse once more. Preserve valid pairs and escaped backslashes.
 
-Require JSON-RPC 2.0, exactly one of `result` and `error`, and no `method`. Match the request ID by both value and JSON type. A single error object that occupies the entire JSON body may have any ID or omit it. Results, array elements, and events always require the request ID.
+Require JSON-RPC 2.0, exactly one of `result` and `error`, and no `method`. Match the request ID by both value and JSON type. A single error object that occupies the entire JSON body may have any ID or omit it. Results, array elements, and events always require the request ID. An `error` that is not an object is invalid, so it proves no refusal.
 
 Skip unrelated events, including non-JSON data. Stop at the first matching response, even if the reader has buffered more bytes. To detect excess data, the reader can read one byte beyond the remaining budget. It rejects an oversized JSON body. For an event stream, a matching response takes precedence over the excess-byte check. Without a match, report the byte limit if exceeded. Otherwise, at the end of the stream, report "no matching JSON-RPC response".
 
-With an older server, the reader answers each `ping` request that comes before the response. The answer is a separate POST within the same deadline. It contains only the ID that the server sent. The module waits for the HTTP status of this POST and ignores it. A session gets at most 300 answers, one per second at the longest timeout. The reader skips all other requests from the server, because the adapter offers no client capabilities. The current revision has no `ping`, so the reader skips it there.
+With an older server, the reader answers each `ping` request that comes before the response. The request needs JSON-RPC 2.0 and a string or an integer as its ID. The answer is a separate POST within the same deadline. It contains only the ID that the server sent. The module waits for the HTTP status of this POST and ignores it. A session gets at most 300 answers, one per second at the longest timeout. The reader skips all other requests from the server, because the adapter offers no client capabilities. The current revision has no `ping`, so the reader skips it there.
 
 For calls, show the server's JSON-RPC error message separately from the module's assessment, including for HTTP 4xx responses and a failed handshake. For both listing and calling, `line` treats control characters as spaces and removes other invisible characters. It trims both ends and replaces each sequence of whitespace with one space. If the cleaned text exceeds 2,000 characters, it appends ` (truncated)` to the truncated text.
 
@@ -454,7 +454,7 @@ The adapter does not support stream resumption, `notifications/cancelled`, or `i
 
 ## 10. One call
 
-1. Parse the settings and find the tool. Check `format`, `written_by`, `speaks`, the timeout, and the destination. Limit the complete argument string, including the host's `_ctx`, to 2 MiB. Parse it as a JSON object and remove `_ctx`. At every level, reject any parameter name absent from `arguments`. Reject an object wherever the approved definition allows none. Perform these checks before opening the HTTP transport.
+1. Parse the settings and find the tool. Refuse an array where the manifest needs a table. Check `format`, `written_by`, `speaks`, the timeout, and the destination. Limit the complete argument string, including the host's `_ctx`, to 2 MiB. Parse it as a JSON object and remove `_ctx`. At every level, reject any parameter name absent from `arguments`. Reject an object wherever the approved definition allows none. Perform these checks before opening the HTTP transport.
 2. Set one deadline for the call. The remaining time also bounds the wait after an interrupt (H11). For that reason, the default is 30 s. The timeout message names the option that changes it. With an older server, the same deadline covers the handshake, the answers to `ping`, and `DELETE`.
 3. Build the request and reject an encoded body larger than 1 MiB. With an older server, do this before the handshake. For each request, check the remaining time and ask the host how many bytes it can accept. Write the entire body in one nonblocking write. Close the body and hand the request to the host. Wait for the response and the deadline together. Check the clock on every iteration. Release resources in reverse order of acquisition. Give the host half the remaining time to connect. Other host timeouts could expire before the module's deadline and change the reason the model receives.
 4. Read the response with a budget of 1 MiB and the extra byte described in section 9. The answer to `initialize` has a separate budget of the same size. An empty read from the host means "nothing yet". Wait again. Only `Closed` marks the end.

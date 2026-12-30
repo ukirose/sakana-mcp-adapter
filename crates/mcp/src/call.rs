@@ -1,5 +1,5 @@
 use crate::{
-    Broken, Endpoint, Http, Link, MAX_BYTES, Request,
+    Broken, Endpoint, Http, Link, MAX_BYTES, Object, Request,
     older::{Failure, Session},
     wire::{Operation, describe},
 };
@@ -67,7 +67,8 @@ struct Complete {
 }
 
 fn complete(value: Value) -> Result<Report, &'static str> {
-    let result: Complete = serde_json::from_value(value).map_err(|_| "invalid tool result")?;
+    let Object(result): Object<Complete> =
+        serde_json::from_value(value).map_err(|_| "invalid tool result")?;
     let mut content = Vec::new();
     for mut block in result.content {
         let kind = block

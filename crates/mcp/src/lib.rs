@@ -22,7 +22,7 @@ pub use call::{Content, Report, call};
 pub use discover::{Found, Tool, discover};
 pub use endpoint::Endpoint;
 pub use older::Link;
-pub use wire::{Broken, Http, MAX_BYTES, Reply, Request};
+pub use wire::{Broken, Http, MAX_BYTES, Object, Reply, Request};
 
 /// Exclude control characters, format characters, default-ignorable code points,
 /// and the blank Braille pattern.

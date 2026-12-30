@@ -244,3 +244,55 @@ impl Read for Body {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wasi::http::types::{DnsErrorPayload, TlsAlertReceivedPayload};
+
+    #[test]
+    fn only_a_failed_connection_proves_that_nothing_was_sent() {
+        use ErrorCode::*;
+        for code in [
+            DnsTimeout,
+            DnsError(DnsErrorPayload {
+                rcode: None,
+                info_code: None,
+            }),
+            DestinationNotFound,
+            DestinationUnavailable,
+            DestinationIpProhibited,
+            DestinationIpUnroutable,
+            ConnectionRefused,
+            ConnectionTimeout,
+            ConnectionLimitReached,
+            TlsCertificateError,
+            TlsProtocolError,
+        ] {
+            let name = format!("{code:?}");
+            assert!(
+                matches!(transport_error(code), Broken::NotSent(_)),
+                "{name}"
+            );
+        }
+        for code in [
+            TlsAlertReceived(TlsAlertReceivedPayload {
+                alert_id: None,
+                alert_message: None,
+            }),
+            HttpProtocolError,
+            HttpResponseIncomplete,
+            HttpResponseTimeout,
+            ConnectionTerminated,
+            ConnectionReadTimeout,
+            ConnectionWriteTimeout,
+            InternalError(None),
+        ] {
+            let name = format!("{code:?}");
+            assert!(
+                matches!(transport_error(code), Broken::Unknown(_)),
+                "{name}"
+            );
+        }
+    }
+}
