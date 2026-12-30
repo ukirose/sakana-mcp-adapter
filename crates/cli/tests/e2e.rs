@@ -3,6 +3,7 @@ mod support;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
+    fs,
     io::Write,
     net::{TcpListener, TcpStream},
     sync::atomic::{AtomicBool, Ordering},
@@ -441,4 +442,78 @@ fn wrong_definitions_are_named_and_excluded() {
     assert_eq!(shown.len(), 1);
     assert_eq!(shown[0]["name"], TOOL);
     assert_eq!(offered(&home.model(None)), shown);
+}
+
+fn names(tools: &[Value]) -> Vec<&str> {
+    tools.iter().map(|t| t["name"].as_str().unwrap()).collect()
+}
+
+#[test]
+#[ignore = "needs SAKANA_BIN"]
+fn a_removed_tool_works_until_sakana_code_restarts() {
+    let home = Home::new();
+    let mcp = mcp_server(json!([lookup()]));
+    let url = format!("{}/mcp", mcp.url);
+    for name in ["docs", "wiki", "old"] {
+        home.add(name, &url, "all");
+    }
+    // A removal of old stopped after the move. Sakana Code doesn't load it from here.
+    let root = home.root();
+    let old = root.join(".sakana-mcp");
+    fs::rename(root.join("wasm_tools/mcp-old"), &old).unwrap();
+
+    let mut remove = home.command(&["remove", "docs"]);
+    let model = home.model_with(Some((TOOL, json!({"operations":[]}))), move || {
+        assert!(old.is_dir());
+        let result = remove.output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(!old.exists() && !root.join("wasm_tools/mcp-docs").exists());
+    });
+    let both = [TOOL, "mcp__wiki__lookup"];
+    assert_eq!(names(&offered(&model)), both);
+    let (output, _) = result(&model);
+    assert!(output.ends_with("the right response"), "{output}");
+
+    assert_eq!(names(&offered(&home.model(None))), both[1..]);
+    let list = home.command(&["list"]).output().unwrap();
+    let text = String::from_utf8(list.stdout).unwrap();
+    assert!(
+        text.starts_with("wiki (") && !text.contains("docs"),
+        "{text}"
+    );
+}
+
+#[test]
+#[ignore = "needs SAKANA_BIN"]
+fn a_process_that_starts_during_a_removal_skips_the_server() {
+    let home = Home::new();
+    let mcp = mcp_server(json!([lookup()]));
+    let url = format!("{}/mcp", mcp.url);
+    home.add("docs", &url, "all");
+    home.add("wiki", &url, "all");
+    // Sakana Code reads all manifests before it reads the first component.
+    // A FIFO as the first component holds the process between the two.
+    let first = home.first_modules().join("first");
+    fs::create_dir_all(&first).unwrap();
+    let docs = home.root().join("wasm_tools/mcp-docs/manifest.toml");
+    let mut manifest: Value = toml::from_str(&fs::read_to_string(docs).unwrap()).unwrap();
+    manifest["name"] = json!("first");
+    manifest["source"] = json!("first.wasm");
+    manifest["tools"][0]["name"] = json!("first");
+    let text = toml::to_string(&manifest).unwrap();
+    fs::write(first.join("manifest.toml"), text).unwrap();
+    let fifo = first.join("first.wasm");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success());
+    let mut remove = home.command(&["remove", "docs"]);
+    let removal = thread::spawn(move || {
+        // This waits until Sakana Code opens the FIFO. The end of the thread closes it.
+        let _held = fs::File::options().write(true).open(fifo).unwrap();
+        remove.output().unwrap()
+    });
+    let model = home.model(None);
+    assert!(removal.is_finished(), "Sakana Code never read the FIFO");
+    let result = removal.join().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(names(&offered(&model)), ["mcp__wiki__lookup"]);
 }

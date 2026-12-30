@@ -39,6 +39,21 @@ impl Home {
         self.0.join(dir).join("ai.sakana.sakanacode")
     }
 
+    /// Sakana Code reads the modules in this folder before the ones in wasm_tools.
+    pub fn first_modules(&self) -> PathBuf {
+        self.0.join("first")
+    }
+
+    /// sakana-mcp in this home, for a test that starts it itself.
+    pub fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_sakana-mcp"));
+        cmd.args(args)
+            .env_clear()
+            .env("HOME", &self.0)
+            .env("XDG_CONFIG_HOME", self.0.join("config"));
+        cmd
+    }
+
     fn run(&self, cmd: &mut Command, input: &str, base_url: &str) -> String {
         let stdout = self.0.join("stdout");
         let stderr = self.0.join("stderr");
@@ -50,6 +65,7 @@ impl Home {
             .env("SAKANA_HOME", self.0.join(".sakana"))
             .env("XDG_CONFIG_HOME", self.0.join("config"))
             .env("XDG_CACHE_HOME", self.0.join("cache"))
+            .env("SAKANA_STD_TOOLS_DIR", self.first_modules())
             .env("SAKANA_BASE_URL", base_url)
             .env("SAKANA_API_KEY", "invented")
             .env("SAKANA_DISABLE_AUTOUPDATE", "1")
@@ -97,6 +113,15 @@ impl Home {
     }
 
     pub fn model(&self, call: Option<(&str, Value)>) -> Vec<Exchange> {
+        self.model_with(call, || ())
+    }
+
+    /// Run `before_call` while Sakana Code waits for the model to choose the tool.
+    pub fn model_with(
+        &self,
+        call: Option<(&str, Value)>,
+        mut before_call: impl FnMut() + Send + 'static,
+    ) -> Vec<Exchange> {
         let mut call = call.map(|(name, args)| (name.to_owned(), args.to_string()));
         let mock = Server::start(move |mut stream, _| {
             let request = Request::read(&stream);
@@ -109,6 +134,7 @@ impl Home {
                 tools.is_some_and(|list| list.iter().any(|t| t["name"] == *name))
             });
             let event = if offer {
+                before_call();
                 let (name, arguments) = call.take().unwrap();
                 json!({"type":"response.output_item.done","output_index":0,"item":{
                     "type":"function_call","name":name,"call_id":"chosen","arguments":arguments}})
