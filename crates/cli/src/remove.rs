@@ -81,10 +81,15 @@ impl Removal {
     }
 
     /// After the rename, Sakana Code can no longer load the server, even if the deletion fails.
-    fn finish(self, mut out: impl Write) -> Result<()> {
+    /// A test can stop the deletion at any point.
+    fn finish(
+        self,
+        mut out: impl Write,
+        delete: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> Result<()> {
         let Self { folder, stage, .. } = &self;
         fs::rename(folder, stage).map_err(|e| nothing_removed(problem("move", folder)(e)))?;
-        let deleted = fs::remove_dir_all(stage).map_err(problem("delete", stage));
+        let deleted = delete(stage).map_err(problem("delete", stage));
         // Like `add`, succeed if the output closes after the change.
         let _ = writeln!(
             out,
@@ -99,7 +104,7 @@ Until you restart, the agent may still use the removed tools."
 }
 
 pub(crate) fn remove(root: &Path, name: &str, out: impl Write) -> crate::Result<()> {
-    Ok(Removal::prepare(root, name)?.finish(out)?)
+    Ok(Removal::prepare(root, name)?.finish(out, |folder| fs::remove_dir_all(folder))?)
 }
 
 #[cfg(test)]
@@ -124,20 +129,16 @@ mod tests {
         home.root().join(".sakana-mcp")
     }
 
-    /// The number of changes that `finish` makes for a server with two files.
-    const CHANGES: usize = 4;
+    /// The two files of a server and their folder.
+    const DELETIONS: usize = 3;
 
-    /// Make the next change of `finish`. The system can delete the two files in either order.
-    fn change(removal: &Removal, reverse: bool) {
-        let Removal { folder, stage, .. } = removal;
-        if folder.exists() {
-            return fs::rename(folder, stage).unwrap();
-        }
-        let files = stage.read_dir().unwrap().map(|file| file.unwrap().path());
+    /// Make one of the deletions. The system can delete the files in either order.
+    fn delete_next(folder: &Path, reverse: bool) {
+        let files = folder.read_dir().unwrap().map(|file| file.unwrap().path());
         let next = if reverse { files.max() } else { files.min() };
         match next {
             Some(file) => fs::remove_file(file).unwrap(),
-            None => fs::remove_dir(stage).unwrap(),
+            None => fs::remove_dir(folder).unwrap(),
         }
     }
 
@@ -173,26 +174,32 @@ Until you restart, the agent may still use the removed tools.
             },
         ];
         for (next, reverse) in next.iter().flat_map(|next| [(next, false), (next, true)]) {
-            for stop in 0..=CHANGES {
+            // The first stop is before the rename, the second one between the rename and the
+            // first deletion.
+            let stops = [None].into_iter().chain((0..=DELETIONS).map(Some));
+            for stop in stops {
                 let home = two_servers();
                 let before = home.list();
                 let removal = Removal::prepare(&home.root(), "docs").unwrap();
-                (0..stop).for_each(|_| change(&removal, reverse));
-                drop(removal);
-                assert_eq!(stage(&home).exists(), (1..CHANGES).contains(&stop));
-
-                let text = home.list();
-                if stop == 0 {
-                    assert_eq!(text, before);
-                } else {
-                    assert!(text.starts_with("wiki (written by"), "{stop}: {text}");
+                if let Some(deletions) = stop {
+                    let result = removal.finish(io::sink(), |folder| {
+                        (0..deletions).for_each(|_| delete_next(folder, reverse));
+                        Err(io::ErrorKind::Interrupted.into())
+                    });
+                    result.unwrap_err();
+                    assert_eq!(stage(&home).exists(), deletions < DELETIONS);
+                    let text = home.list();
+                    assert!(text.starts_with("wiki (written by"), "{stop:?}: {text}");
                     assert!(!text.contains("docs") && !text.contains("The folder"));
+                } else {
+                    drop(removal);
+                    assert_eq!(home.list(), before);
                 }
 
                 // Any next command deletes what is left.
                 next(&home);
-                assert!(!stage(&home).exists(), "{stop}");
-                assert!(!home.list().contains("The folder"), "{stop}");
+                assert!(!stage(&home).exists(), "{stop:?}");
+                assert!(!home.list().contains("The folder"), "{stop:?}");
             }
         }
     }
@@ -234,26 +241,35 @@ Until you restart, the agent may still use the removed tools.
 
     #[test]
     fn a_process_that_starts_during_a_removal_loads_the_whole_server_or_none() {
-        let starts =
-            (0..=CHANGES).flat_map(|first| (first..=CHANGES).map(move |then| (first, then)));
-        for (manifests, components) in starts {
-            for reverse in [false, true] {
-                let home = two_servers();
-                let removal = Removal::prepare(&home.root(), "docs").unwrap();
-                (0..manifests).for_each(|_| change(&removal, reverse));
-                let process = Start::read_manifests(&home);
-                (manifests..components).for_each(|_| change(&removal, reverse));
-                let loaded = process.read_components();
-                if components == 0 {
-                    assert_eq!(loaded, ["@sakana-mcp/docs", "@sakana-mcp/wiki"]);
-                } else {
-                    assert_eq!(loaded, ["@sakana-mcp/wiki"]);
-                }
+        for reverse in [false, true] {
+            let home = two_servers();
+            let removal = Removal::prepare(&home.root(), "docs").unwrap();
+            let both = ["@sakana-mcp/docs", "@sakana-mcp/wiki"];
+            let early = Start::read_manifests(&home);
+            assert_eq!(early.read_components(), both);
+
+            // One process starts before the removal and one at each point of it. Each reads its
+            // components at every later point.
+            let mut processes = vec![early];
+            let mut start = |home: &Home| {
+                let process = Start::read_manifests(home);
                 // Only a change between the two reads can hide a component.
-                if manifests == components {
-                    assert_eq!(process.0.len(), loaded.len());
+                assert_eq!(process.0.len(), 1);
+                processes.push(process);
+                for process in &processes {
+                    assert_eq!(process.read_components(), ["@sakana-mcp/wiki"]);
                 }
-            }
+            };
+            let result = removal.finish(io::sink(), |folder| {
+                for _ in 0..DELETIONS {
+                    start(&home);
+                    delete_next(folder, reverse);
+                }
+                Ok(())
+            });
+            result.unwrap();
+            start(&home);
+            assert_eq!(processes.len(), 2 + DELETIONS);
         }
     }
 
@@ -383,14 +399,12 @@ Until you restart, the agent may still use the removed tools.
     #[test]
     fn files_that_cannot_be_deleted_are_named_after_the_removal() {
         let home = two_servers();
-        let mut removal = Removal::prepare(&home.root(), "docs").unwrap();
-        // This path leads through the folder of the server, so it ends with the move.
-        let path = home.folder("mcp-docs/../../.sakana-mcp");
-        removal.stage = path.clone();
+        let removal = Removal::prepare(&home.root(), "docs").unwrap();
         let mut out = Vec::new();
-        let error = removal.finish(&mut out).unwrap_err();
+        let result = removal.finish(&mut out, |_| Err(io::ErrorKind::PermissionDenied.into()));
+        let error = result.unwrap_err();
         assert!(out.starts_with(b"Removed. Quit all instances of Sakana Code"));
-        let expected = format!("Cannot delete {}.", path.display());
+        let expected = format!("Cannot delete {}.", stage(&home).display());
         assert!(error.starts_with(&expected), "{error}");
         assert!(!error.contains("Nothing was removed."), "{error}");
         assert!(stage(&home).join("manifest.toml").is_file());
@@ -405,7 +419,8 @@ Until you restart, the agent may still use the removed tools.
         fs::create_dir_all(stage(&home).join("other")).unwrap();
         let before = home.snapshot();
         let mut out = Vec::new();
-        let error = removal.finish(&mut out).unwrap_err();
+        let result = removal.finish(&mut out, |_| panic!("deletes without the move"));
+        let error = result.unwrap_err();
         assert!(
             error.starts_with(&format!(
                 "Cannot move {}.",
