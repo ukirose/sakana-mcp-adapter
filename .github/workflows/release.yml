@@ -1,0 +1,275 @@
+name: Release
+
+# A pushed tag makes a draft release. Every other run is a dry run: it builds and tests
+# the same files, but signs and publishes nothing.
+# No job uses a cache, so nothing from another run can get into a release.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - install.sh
+      - tests/install.sh
+      - crates/cli/tests/packed.rs
+      - about.toml
+      - about.hbs
+      - Cargo.lock # A new crate can bring a new licence.
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # Build the Wasm component once and test it before anything contains it.
+  component:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.component.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare the tag with the version in Cargo.toml
+        run: |
+          version=$(cargo pkgid -p cli)
+          version=${version##*[#@]}
+          echo "Version $version"
+          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but the version in Cargo.toml is $version."
+            exit 1
+          fi
+      - run: shellcheck install.sh tests/install.sh
+      - run: cargo build --locked --release -p module --target wasm32-wasip2
+      # Fix the bytes now. The other jobs start only if the tests below pass.
+      - name: Note the checksum of the component
+        id: component
+        run: |
+          sum=$(sha256sum target/wasm32-wasip2/release/module.wasm)
+          echo "sha256=${sum%% *}" | tee -a "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: component
+          path: target/wasm32-wasip2/release/module.wasm
+          if-no-files-found: error
+      - run: cargo test --locked --workspace --lib
+      - run: cargo test --locked -p cli --test imports --test command
+      # The version and the checksum are the same as in ci.yml.
+      - name: Verify and unpack Sakana Code 0.2.1
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://dl.code.sakana.ai/cli/v1/linux-x86_64/0.2.1/sakana.tar.gz -o sakana.tar.gz
+          echo "81030d453a9dd7eb00b7a737b54956590f1e2a50a4e591c8fc0696ae8d42e621  sakana.tar.gz" | shasum -a 256 -c -
+          mkdir sakana
+          tar -xzf sakana.tar.gz -C sakana
+          binary=$(find "$RUNNER_TEMP/sakana" -type f -name sakana)
+          test -x "$binary"
+          echo "SAKANA_BIN=$binary" >> "$GITHUB_ENV"
+      - run: cargo test --locked -p cli --test e2e -- --ignored --test-threads=1
+
+  # Write the licence texts of the code in the program to one file for all archives.
+  licences:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo install --locked --features cli cargo-about@0.9.3
+      - name: Write the licences, and refuse one that about.toml does not accept
+        run: cargo about generate --workspace --locked --fail about.hbs --output-file THIRD-PARTY-LICENSES.txt
+      # If a crate has no licence file, cargo-about uses a general text without the names of
+      # the authors and does not fail.
+      - name: Refuse a crate without a licence text
+        run: |
+          cargo about generate --workspace --locked --fail --format json --output-file licences.json
+          jq '[.licenses[] | select(.source_path == null).used_by[].crate.name]
+            | if . == [] then "Every crate has its licence text."
+              else error("no licence text in: " + join(", ")) end' licences.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: licences
+          path: THIRD-PARTY-LICENSES.txt
+          if-no-files-found: error
+
+  # Build, pack, and try one program for each platform, on a runner of that platform.
+  program:
+    needs: [component, licences]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+          - target: x86_64-apple-darwin
+            runner: macos-15-intel
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    env:
+      TARGET: ${{ matrix.target }}
+      COMPONENT_SHA256: ${{ needs.component.outputs.sha256 }}
+      SAKANA_MCP_WASM: ${{ github.workspace }}/component/module.wasm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh tests/install.sh
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: component
+          path: component
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: licences
+          path: licences
+      - name: Check that this is the component built first
+        run: echo "$COMPONENT_SHA256  $SAKANA_MCP_WASM" | shasum -a 256 -c -
+      - name: Install musl-gcc for the C code in ring
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends musl-tools
+      - name: Install Rust for the target
+        run: |
+          rustup toolchain install
+          rustup target add "$TARGET"
+      - run: cargo build --locked --release -p cli --target "$TARGET"
+      - name: Pack the program
+        env:
+          COPYFILE_DISABLE: 1 # Keep macOS metadata out of the archive.
+        run: |
+          name=sakana-mcp-$TARGET
+          mkdir -p "release/$name"
+          cp "target/$TARGET/release/sakana-mcp" LICENSE README.md \
+            licences/THIRD-PARTY-LICENSES.txt "release/$name"
+          cd release
+          # Leave out who built the archive. GNU tar and the tar of macOS have different options.
+          case $RUNNER_OS in
+            Linux) owner=(--owner 0 --group 0) ;;
+            macOS) owner=(--uid 0 --gid 0) ;;
+          esac
+          tar "${owner[@]}" --numeric-owner -czf "$name.tar.gz" "$name"
+          rm -r "$name"
+          shasum -a 256 "$name.tar.gz" > SHA256SUMS
+      - name: Install the packed program with install.sh
+        run: SAKANA_MCP_RELEASE=release sh install.sh --dir "$RUNNER_TEMP/bin"
+      - name: Run it in a root folder that holds nothing else
+        if: runner.os == 'Linux'
+        run: sudo chroot "$RUNNER_TEMP/bin" /sakana-mcp --version
+      - name: Check its version and the module that it writes
+        run: |
+          SAKANA_MCP_BIN="$RUNNER_TEMP/bin/sakana-mcp" \
+            cargo test --locked --release --target "$TARGET" -p cli --test packed -- --ignored
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sakana-mcp-${{ matrix.target }}
+          path: release
+          if-no-files-found: error
+
+  # Put the files of the release together. Each checksum comes from the job that tried
+  # the archive, so the check here shows that the same bytes arrived.
+  checksums:
+    needs: program
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sakana-mcp-*
+          path: programs
+      - name: Write SHA256SUMS
+        run: |
+          mkdir release
+          cat programs/*/SHA256SUMS > release/SHA256SUMS
+          mv programs/*/*.tar.gz release
+          cd release
+          cat SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" -eq 4
+      # tar shows 0/0 only if the archive has no name for the owner and the group.
+      - name: Check the files, modes, and owners in each archive
+        run: |
+          for archive in release/*.tar.gz; do
+            name=$(basename "$archive" .tar.gz)
+            printf '%s\n' \
+              "-rw-r--r-- 0/0 $name/LICENSE" \
+              "-rw-r--r-- 0/0 $name/README.md" \
+              "-rw-r--r-- 0/0 $name/THIRD-PARTY-LICENSES.txt" \
+              "-rwxr-xr-x 0/0 $name/sakana-mcp" \
+              "drwxr-xr-x 0/0 $name/" > expected
+            tar -tvzf "$archive" | awk '{ print $1, $2, $6 }' | LC_ALL=C sort | tee listing
+            diff expected listing
+          done
+      - name: Install from the finished files
+        run: SAKANA_MCP_RELEASE=release sh install.sh --dir "$RUNNER_TEMP/bin"
+      - run: cp install.sh release
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: release
+          if-no-files-found: error
+
+  attest:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: checksums
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      attestations: write # Store the attestation.
+      id-token: write # Sign as this workflow.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/*.tar.gz
+
+  # The draft is visible only to people who can write to the repository. A person
+  # publishes it.
+  draft:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write # Create the release.
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=https://github.com/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME
+          gh release create "$GITHUB_REF_NAME" release/* --repo "$GITHUB_REPOSITORY" \
+            --draft --verify-tag --title "sakana-mcp ${GITHUB_REF_NAME#v}" \
+            --notes "[CHANGELOG.md]($files/CHANGELOG.md) lists what is new. [README.md]($files/README.md#check-a-download) explains how to check a download."

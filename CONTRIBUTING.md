@@ -47,6 +47,25 @@ One more test uses the official MCP server "everything", which needs Node.js. St
 cargo test --locked -p cli --test everything -- --ignored
 ```
 
+### Release files
+
+`shellcheck` reads both scripts without running them. `tests/install.sh` runs `install.sh` with a temporary `HOME`. The tests use release files from a local folder instead of GitHub.
+
+```sh
+shellcheck install.sh tests/install.sh
+sh tests/install.sh
+```
+
+[release.yml](.github/workflows/release.yml) builds and tests the release files on macOS and Linux. A PR triggers a dry run if it changes `Cargo.lock` or another file listed under `pull_request.paths`. A dry run skips the `attest` and `draft` jobs. A maintainer can also start a dry run for any branch in the **Actions** tab.
+
+For each dependency it checks, `cargo-about` must find a licence that [about.toml](about.toml) allows. The dry run also fails if a licence in the report has no source path.
+
+There's no release yet. This is how a maintainer makes one.
+
+1. Set the version in [Cargo.toml](Cargo.toml). If you change it, update `Cargo.lock` too. Replace the `Unreleased` heading in [CHANGELOG.md](CHANGELOG.md) with that version. Update any text that says there's no release.
+2. Push a tag with `v` followed by the version number, such as `v0.1.0`. After the checks pass, `attest` creates a build attestation for all four archives. Then `draft` creates a draft release. Neither job has run yet.
+3. Check the draft, then publish it.
+
 ## What to preserve
 
 - Keep the four guarantees in the [README](README.md). If your change affects any of them, say which ones in the PR.

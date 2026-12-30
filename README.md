@@ -111,6 +111,34 @@ Until you restart, the agent may still use the removed tools.
 
 If a server changes a tool description later, the model still sees the text you approved. To get the new description, run `remove` and then `add` for that server. Restart Sakana Code after you approve the new description.
 
+## Install a release
+
+**There's no release to download yet.** This repository includes [install.sh](install.sh) and a [release workflow](.github/workflows/release.yml). The workflow builds `sakana-mcp` for macOS and Linux on arm64 and x86_64. Each archive includes `LICENSE` for `sakana-mcp` and `THIRD-PARTY-LICENSES.txt` for its dependencies.
+
+```sh
+sh install.sh [VERSION] [--dir FOLDER]
+```
+
+Once a release is available, `install.sh` downloads the archive for your platform. It uses the latest release unless you specify `VERSION`. Before extracting `sakana-mcp`, the script verifies the archive's checksum. It installs the program in `~/.local/bin` unless you specify `FOLDER` with `--dir`. It doesn't use `sudo` or change your shell profile. If a download fails, the script reports the error. On exit, it tries to remove its temporary files. Until the first release, the download of `SHA256SUMS` fails.
+
+Apple hasn't notarized the macOS programs. If you download an archive with a browser, macOS may refuse to open `sakana-mcp`. [Check the download](#check-a-download) before you try to run `sakana-mcp`. If macOS cannot verify the developer, open **System Settings** > **Privacy & Security**. Click **Open Anyway** only if you trust the download. [Apple explains these steps](https://support.apple.com/en-us/102445).
+
+## Check a download
+
+There's no release yet. To check a manual download, save the archive and `SHA256SUMS` from the same release in one folder. The examples use the macOS archive for arm64. Run both commands in that folder with your archive's filename.
+
+Compare the archive's checksum with the value in `SHA256SUMS` to detect download errors. `install.sh` does this for you. On Linux, you can use `sha256sum -c` instead of `shasum -a 256 -c`.
+
+```sh
+grep sakana-mcp-aarch64-apple-darwin.tar.gz SHA256SUMS | shasum -a 256 -c
+```
+
+The next command checks that a workflow in this repository signed a build attestation for your archive. `install.sh` does not verify the attestation. You need the [GitHub CLI](https://cli.github.com) and a GitHub login.
+
+```sh
+gh attestation verify sakana-mcp-aarch64-apple-darwin.tar.gz --repo ukirose/sakana-mcp-adapter
+```
+
 ## Design and progress
 
 [docs/architecture.md](docs/architecture.md) explains the design decisions and test results. [Section 12](docs/architecture.md#12-steps-proof-later) lists the implementation steps and shows which are complete.
