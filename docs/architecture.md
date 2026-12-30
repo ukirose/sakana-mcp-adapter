@@ -451,25 +451,25 @@ The limit for definitions across all servers is 64 KiB. `add` measures each tran
 
 **Run.** The rules support 35 of 35 recorded tools (section 3). Each extension to the list requires a real tool that needs it and a test for that tool.
 
-**Real model trial.** On 2026-12-30, I sent requests to `fugu-max` by hand. I did not execute any of the tool calls the model returned. The API accepted every form I tried. I tested tools with no arguments and tools with both required and optional arguments. One form allowed either a string or an array of strings. I also tested arrays of objects, `enum`, value constraints, `default`, and an `enum` that allows `null`.
+**Real model trial.** On 2026-12-30, I sent requests to `fugu-max` by hand. I did not execute the tool calls returned in the definition and result message tests or in the comparison below. The API accepted every form I tried. I tested tools with no arguments and tools with both required and optional arguments. One form allowed either a string or an array of strings. I also tested arrays of objects, `enum`, value constraints, `default`, and a field whose `type` included `null` but whose `enum` did not.
 
-I tested each of the adapter's 3 result messages once. The model responded as intended each time. After `Refused`, it told the user about the refusal and made no further tool calls. After `Unknown`, it searched to see whether the item already existed before trying to create it again. After `NotSent`, it retried the call.
+I supplied one simulated message each for `Refused`, `Unknown`, and `NotSent` and recorded the model's next response. The model responded as intended each time. After `Refused`, the next response explained the HTTP 429 refusal and contained no tool call. After `Unknown`, the model requested `find_ticket` to check whether the ticket already existed. After `NotSent`, the model requested `create_ticket` again with the same title.
 
-I tested optional arguments separately. I recorded the request bodies that Sakana Code 0.2.1 sent and replayed them. I used 16 prompts for 9 tools on 6 public servers. I compared 3 ways to specify the tools.
+I tested optional arguments separately. I recorded the request bodies that Sakana Code 0.2.1 sent and replayed them. The 16 prompts targeted 9 tools from 6 public servers. The table includes calls to 10 distinct tools because the model also selected `microsoft_docs_search`. I compared 3 ways to specify the tools.
 
-| Variant | Calls to tools with optional arguments | Calls that supplied every optional argument | Calls that supplied `""`, `[]`, or `0` | Total number of non-default values for optional arguments |
+| Variant | Calls to MCP tools with optional arguments | Calls with a non-null value for every optional argument | Calls with `""`, `[]`, or `0` in an optional argument | Total optional argument values excluding `null` and declared defaults |
 | --- | ---: | ---: | ---: | ---: |
 | Keep the current definitions and leave the request unchanged | 21 | 14 | 8 | 35 |
-| Allow `null` for optional arguments in the tool definitions | 20 | 4 | 0 | 21 |
+| Allow `null` for optional arguments in MCP tool definitions only | 20 | 4 | 0 | 21 |
 | Set `"strict": false` on every function tool in the request | 21 | 7 | 0 | 19 |
 
 The last column also counts values that follow from the prompt, such as an AWS region.
 
-Before the trial, I decided to add `null` only if it reduced the total in the last column by at least half. Adding `null` reduced the total by 40%, from 35 to 21. So `add` keeps the server's definitions unchanged.
+Before the trial, I set three conditions for adding `null`. At least 10 prompts had to yield comparable calls in both variants. The mean number of non-null, non-default optional values per call had to fall in at least two thirds of the prompt pairs that differed. The total had to fall by at least half. Of the 15 comparable prompt pairs, 9 had a lower mean with `null`, 4 tied, and 2 had a higher mean. The total fell from 35 to 19 for those 15 prompts and from 35 to 21 (40%) across all 16 prompts. So `add` does not add `null` to a parameter's type solely because the parameter is optional.
 
 The way Sakana Code constructs the request may explain the empty values. As H7 notes, Sakana Code sends function tools without `strict`. According to OpenAI's documentation, the Responses API then converts the schema to strict mode when possible. Strict mode requires every property.
 
-I also sent the model's arguments for four tools to the public servers, with and without the empty values. Three tools returned the same results. The fourth returned the same error.
+In a separate test, I sent arguments from an earlier model trial directly to four public tools, with and without the empty values. Three tools returned the same results. The fourth returned the same error.
 
 I reported the empty values to Sakana Code in [SakanaAI/SakanaCode#183](https://github.com/SakanaAI/SakanaCode/issues/183). In [SakanaAI/SakanaCode#184](https://github.com/SakanaAI/SakanaCode/pull/184), I proposed sending `"strict": false`. The maintainers have not yet merged the change.
 
