@@ -327,11 +327,12 @@ Until you restart, the agent may still use the removed tools.
         let home = two_servers();
         home.add("other", json!([tool("a")]));
         fs::write(home.folder("mcp-other/notes.txt"), "mine").unwrap();
-        let path = home.root().join("sakana-mcp.lock");
-        let lock = fs::File::options().write(true).open(path).unwrap();
-        lock.lock().unwrap();
         let home = &home;
         thread::scope(|scope| {
+            // A failed assertion drops the lock, so the threads never wait forever.
+            let path = home.root().join("sakana-mcp.lock");
+            let lock = fs::File::options().write(true).open(path).unwrap();
+            lock.lock().unwrap();
             let removals = ["docs", "wiki", "other"].map(|name| scope.spawn(|| home.remove(name)));
             thread::sleep(Duration::from_millis(200));
             assert!(removals.iter().all(|removal| !removal.is_finished()));
