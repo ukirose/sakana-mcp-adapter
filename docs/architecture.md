@@ -288,7 +288,7 @@ Under the lock, `add` rechecks the destination, duplicate names, and the total b
 
 Sakana Code does not look in `.sakana-mcp`. A process that starts during the change finds the complete server or none. A process that has read the manifest but not yet the Wasm file skips the server (H15, H16). If `remove` is interrupted, the next `remove` or `add` deletes the rest.
 
-`remove` deletes the whole folder, even files that `sakana-mcp` did not write. If the folder contains a link, `remove` deletes the link but not its target. It leaves the folder unchanged and reports the path and the reason in these cases.
+`remove` deletes the whole folder, even files that `sakana-mcp` did not write. If the folder contains a link, `remove` deletes the link but not its target. `remove` leaves the folder unchanged and reports the path and the reason in these cases.
 
 - The configuration root, `wasm_tools`, the folder, the lock file, or `.sakana-mcp` is a symbolic link.
 - `written_by` is not `sakana-mcp`, or `format` is not 1.

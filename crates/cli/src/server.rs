@@ -594,6 +594,13 @@ All MCP definitions total 428 bytes.
             ("source in manifest.toml is missing", Server, |h| {
                 h.edit(|m| m["source"] = json!("../mcp-wiki/manifest.toml"));
             }),
+            // This name has 12 characters where the hash belongs, but they lead out of the folder.
+            ("source in manifest.toml is missing", Server, |h| {
+                h.edit(|m| m["source"] = json!("mcp_tool-/../mcp-wiki.wasm"));
+            }),
+            ("source in manifest.toml is missing", Server, |h| {
+                h.edit(|m| m["source"] = json!("mcp_tool-0123456789a.wasm"));
+            }),
             ("definitions in manifest.toml are incomplete", Server, |h| {
                 h.edit(|m| m["tools"] = json!("none"));
             }),
