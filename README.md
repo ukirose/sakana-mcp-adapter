@@ -4,7 +4,7 @@
 
 This unofficial personal project has no affiliation with Sakana AI.
 
-**In development, not released yet.** Only `sakana-mcp add` is implemented.
+**In development, not released yet.** `sakana-mcp add`, `list`, and `remove` are implemented. A command that updates installed tools is planned.
 
 - `add` supports revision `2026-07-28` of the MCP specification. If a server uses an older revision, `add` says so and stops.
 - Local `stdio` servers and servers that require login (such as Notion, Linear, and GitHub) are unsupported.
@@ -79,11 +79,36 @@ Each call times out after 30 seconds by default. Pass `--timeout SECONDS` to `ad
 3. The adapter sends at most one execution request per call. It never retries automatically. If no reply arrives, it tells the model that the tool may have run.
 4. Nothing runs between calls. There's no background process or separate configuration file.
 
-## Remove tools or update descriptions
+## List and remove servers
 
-When `add` finishes, it prints the folder path. To remove every tool from that server, move that folder out of `wasm_tools` and restart Sakana Code.
+`list` shows each server with its URL, its tools, and the version of `sakana-mcp` that wrote its folder. It changes nothing and needs no network.
 
-If the server changes a tool description later, the model still sees the text you approved. To get the new descriptions, remove the tools and run `add` again.
+```text
+$ sakana-mcp list
+deepwiki (written by sakana-mcp 0.1.0)
+  https://mcp.deepwiki.com/mcp
+  mcp__deepwiki__read_wiki_structure (331 bytes)
+
+All MCP definitions total 331 bytes and go to the model with every request.
+
+If Sakana Code was running during the last change, it may still use the old
+tools. Quit all instances, then start it again.
+```
+
+`list` also names folders that are damaged and folders that another program wrote. If a server is damaged, remove it and add it again.
+
+`remove` deletes a server with all its tools.
+
+```text
+$ sakana-mcp remove deepwiki
+Removed. Quit all instances of Sakana Code, then start it again.
+Starting a new chat isn't enough.
+Until you restart, the agent may still use the removed tools.
+```
+
+`remove` deletes only files that `sakana-mcp` wrote. If the folder is a symbolic link or contains other files, or if its manifest can't be read, `remove` changes nothing and prints the path. You can then move the folder out of `wasm_tools` yourself and restart Sakana Code.
+
+If a server changes a tool description later, the model still sees the text you approved. To get the new descriptions, remove the server and add it again.
 
 ## Design and progress
 
