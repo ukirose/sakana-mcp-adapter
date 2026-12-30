@@ -193,12 +193,18 @@ pub(crate) struct Folder {
     pub path: PathBuf,
     /// The definitions whose names start with `mcp__`. `add` counts the same ones.
     pub tools: Vec<Definition>,
-    /// The installed server, or why there is none.
+    /// The server that sakana-mcp installed here, or why there is none.
     pub server: Result<Server, String>,
     /// The files that `remove` deletes, or why it leaves the folder unchanged.
     pub files: Result<Vec<String>, String>,
 }
-pub(crate) struct Server { pub name: String, pub version: String, pub endpoint: Endpoint }
+pub(crate) struct Server {
+    pub name: String,
+    pub version: String,
+    pub endpoint: Endpoint,
+    /// Why Sakana Code can't use the server as the user approved it.
+    pub damage: Option<String>,
+}
 pub(crate) struct Definition { pub name: String, pub bytes: usize }
 pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>, String>;
 ```
@@ -277,7 +283,7 @@ Under the lock, `add` rechecks the destination, duplicate names, and the total b
 **Removing.** `remove` takes the lock that `add` takes. Under the lock, it makes these changes in order.
 
 1. Delete what an interrupted `add` or `remove` left in `.sakana-mcp`.
-2. Check the server's folder. Move it from `wasm_tools` to `.sakana-mcp` with one rename.
+2. Check the server's folder. Move it from `wasm_tools` to `.sakana-mcp` with one rename. Check it there once more, because another program can change it before the rename. If this check fails, move it back.
 3. Delete the files in it, then the empty folder.
 
 Sakana Code does not look in `.sakana-mcp`. A process that starts during the change finds the complete server or none. A process that has read the manifest but not yet the Wasm file skips the server (H15, H16). If `remove` is interrupted, the next `remove` or `add` deletes the rest.
@@ -285,11 +291,11 @@ Sakana Code does not look in `.sakana-mcp`. A process that starts during the cha
 `remove` deletes a folder only if `sakana-mcp` wrote everything in it. It leaves the folder unchanged and reports the path and the reason in these cases.
 
 - The configuration root, `wasm_tools`, the folder, the lock file, or `.sakana-mcp` is a symbolic link.
-- The folder contains anything except regular files named `manifest.toml` or `mcp_tool-`, 12 hexadecimal digits, and `.wasm`.
+- The folder contains anything except regular files named `manifest.toml` or `mcp_tool-`, 12 hexadecimal digits, and `.wasm`. `remove` goes by these names and does not compare contents.
 - `written_by` is not `sakana-mcp`, or `format` is not 1.
-- The manifest is missing, larger than 32 MiB, not UTF-8, or not TOML. `remove` cannot tell who wrote such a folder.
+- The manifest is missing, larger than 128 MiB, not UTF-8, or not TOML. `remove` cannot tell who wrote such a folder.
 
-`add` accepts at most 64 KiB of definitions, but their manifest can reach about 15 MB because TOML repeats the full path of every nested field. The limit of 32 MiB must stay above that size. Otherwise a server could offer definitions that `add` accepts and `remove` refuses.
+`add` accepts at most 64 KiB of definitions, but their manifest can reach about 90 MB. TOML repeats the full path for every nested field and for every record in a default. The limit of 128 MiB must stay above that size. Otherwise a server could offer definitions that `add` accepts and `remove` refuses.
 
 `add` does not perform these checks on other modules.
 
@@ -372,23 +378,23 @@ deepwiki (written by sakana-mcp 0.1.0)
   https://mcp.deepwiki.com/mcp
   mcp__deepwiki__read_wiki_structure (331 bytes)
 /home/you/.config/ai.sakana.sakanacode/wasm_tools/mcp-docs
-  The folder is damaged: written_by in manifest.toml is missing or invalid.
+  The folder is damaged: name in manifest.toml is missing or invalid.
 /home/you/.config/ai.sakana.sakanacode/wasm_tools/weather
   sakana-mcp didn't write this folder.
 
-All MCP definitions total 331 bytes and go to the model with every request.
+All MCP definitions total 331 bytes.
 
 If Sakana Code was running during the last change, it may still use the old
 tools. Quit all instances, then start it again.
 ```
 
-The total is the one that `add` shows. It covers every definition whose name starts with `mcp__`, in any module.
+The total is the one that `add` shows. It covers every definition whose name starts with `mcp__`, in any folder in `wasm_tools`, even if the folder is damaged.
 
-A folder is damaged if a file is missing or unreadable, if a field that `list` needs is missing or has the wrong type, or if the Wasm file does not match the hash in its name. The definitions must also have the parameter names in `[parameters.tools]`. `add` writes both from one approved definition, so this check finds a manifest that was cut at any point.
+A folder is damaged if a file or a field that `list` needs is missing or invalid, or if the Wasm file does not match the hash in its name. The definitions must also have the parameter names in `[parameters.tools]`. `add` writes both from one approved definition, so this check finds a manifest that was cut at any point. If the name, the version, and the address are readable, `list` still prints them, so that the user can add the server again.
 
-If a server works but `remove` would refuse it, `list` prints the reason and the path below its tools. `list` succeeds even if it names damaged folders. It does not know whether a module is turned off in Sakana Code (H4).
+`list` names a server whose folder was renamed or copied, because Sakana Code loads a folder under any name. If a server works but its folder makes `remove` refuse, `list` prints the reason and the path below the tools. `list` succeeds even if it names damaged folders. It does not know whether a module is turned off in Sakana Code (H4).
 
-Text from a manifest passes through `line` and is wrapped at 78 columns like the text in `add`. An address or a path stays on one line so that the user can copy it. Invisible characters in a path appear as codes.
+Names of tools and files pass through `line` and are wrapped at 78 columns like the text in `add`. The version must be one word of at most 40 letters, digits, dots, plus signs, and hyphens. An address or a path stays on one line so that the user can copy it. Invisible characters in a path appear as codes.
 
 **`remove NAME`.** `remove` checks NAME by the rule of `add` and makes the changes in section 6. It asks no question.
 
@@ -399,7 +405,7 @@ Starting a new chat isn't enough.
 Until you restart, the agent may still use the removed tools.
 ```
 
-The command succeeds even if standard output closes after the move. If `remove` refuses, the message names the folder and the reason and explains how to remove the folder by hand. `remove` does not change the settings of Sakana Code.
+The command succeeds even if standard output closes after the move. If `remove` refuses a server's folder, the message names the folder and the reason and explains how to remove it by hand. If nothing is installed under NAME, the message explains the restart again, because a running Sakana Code can still have the tools. `remove` does not change the settings of Sakana Code.
 
 ## 8. From an MCP tool to a tool of Sakana Code
 

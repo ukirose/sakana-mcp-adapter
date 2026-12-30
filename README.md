@@ -89,13 +89,13 @@ deepwiki (written by sakana-mcp 0.1.0)
   https://mcp.deepwiki.com/mcp
   mcp__deepwiki__read_wiki_structure (331 bytes)
 
-All MCP definitions total 331 bytes and go to the model with every request.
+All MCP definitions total 331 bytes.
 
 If Sakana Code was running during the last change, it may still use the old
 tools. Quit all instances, then start it again.
 ```
 
-`list` also names folders that are damaged and folders that another program wrote. If a server is damaged, remove it and add it again.
+`list` also names folders that are damaged and folders that another program wrote. If a server is damaged, copy its URL from the list, remove the server, and add it again.
 
 `remove` deletes a server with all its tools.
 
@@ -106,7 +106,7 @@ Starting a new chat isn't enough.
 Until you restart, the agent may still use the removed tools.
 ```
 
-`remove` deletes only files that `sakana-mcp` wrote. If the folder is a symbolic link or contains other files, or if its manifest can't be read, `remove` leaves it unchanged and prints the path. You can then move the folder out of `wasm_tools` yourself and restart Sakana Code.
+`remove` deletes only the manifest and the Wasm files of `sakana-mcp`. If the folder is a symbolic link or contains anything else, or if its manifest can't be read, `remove` leaves it unchanged and prints the path. You can then move the folder out of `wasm_tools` yourself and restart Sakana Code.
 
 If a server changes a tool description later, the model still sees the text you approved. To get the new descriptions, remove the server and add it again.
 

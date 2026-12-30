@@ -2,7 +2,7 @@
 use crate::{
     Result,
     ask::wrap,
-    server::{Folder, installed},
+    server::{Folder, Server, installed},
 };
 use std::{
     io::{self, Write},
@@ -25,13 +25,10 @@ pub(crate) fn list(root: &Path, mut out: impl Write) -> Result<()> {
         text.push('\n');
     }
     let total: usize = folders.iter().flat_map(|f| &f.tools).map(|t| t.bytes).sum();
-    let summary = match total {
-        0 => "No MCP tools are installed.".into(),
-        _ => format!(
-            "All MCP definitions total {total} bytes and go to the model with every request."
-        ),
-    };
-    wrap(&mut text, "", &summary);
+    text.push_str(&match total {
+        0 => "No MCP tools are installed.\n".into(),
+        _ => format!("All MCP definitions total {total} bytes.\n"),
+    });
     text.push_str(NOTE);
     match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
         // A reader such as `head` can close the output when it has enough.
@@ -42,26 +39,36 @@ pub(crate) fn list(root: &Path, mut out: impl Write) -> Result<()> {
 
 fn describe(out: &mut String, folder: &Folder) {
     let path = escaped(&folder.path);
-    match &folder.server {
-        Ok(server) => {
-            let version = mcp::line(&server.version);
-            let title = format!("{} (written by sakana-mcp {version})", server.name);
+    let problem = match &folder.server {
+        Ok(Server {
+            name,
+            version,
+            endpoint,
+            damage,
+        }) => {
+            let title = format!("{name} (written by sakana-mcp {version})");
             wrap(out, "", &title);
-            out.push_str(&format!("  {}\n", server.endpoint));
+            out.push_str(&format!("  {endpoint}\n"));
+            damage.as_ref()
         }
-        Err(_) => out.push_str(&format!("{path}\n")),
-    }
+        Err(reason) => {
+            out.push_str(&format!("{path}\n"));
+            Some(reason)
+        }
+    };
     for tool in &folder.tools {
         let name = mcp::line(&tool.name);
         wrap(out, "  ", &format!("{name} ({} bytes)", tool.bytes));
     }
-    let reasons = [folder.server.as_ref().err(), folder.files.as_ref().err()];
-    let mut reasons: Vec<_> = reasons.into_iter().flatten().collect();
-    reasons.dedup();
-    for reason in &reasons {
-        wrap(out, "  ", reason);
+    let mut problems: Vec<_> = problem
+        .into_iter()
+        .chain(folder.files.as_ref().err())
+        .collect();
+    problems.dedup();
+    for problem in &problems {
+        wrap(out, "  ", problem);
     }
-    if folder.server.is_ok() && !reasons.is_empty() {
+    if folder.server.is_ok() && !problems.is_empty() {
         out.push_str(&format!("  {path}\n"));
     }
 }

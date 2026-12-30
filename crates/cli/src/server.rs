@@ -3,6 +3,7 @@ use crate::fingerprint;
 use mcp::Endpoint;
 use serde_json::Value;
 use std::{
+    ffi::OsStr,
     fs, io,
     path::{Path, PathBuf},
 };
@@ -10,28 +11,29 @@ use std::{
 type Result<T> = std::result::Result<T, String>;
 
 const MANIFEST: &str = "manifest.toml";
-// `add` can write about 15 MB because TOML repeats the full path of every nested field.
+// `add` can write about 90 MB, because TOML repeats the full path for every record in a default.
 // With a lower limit, a server could offer definitions that `remove` refuses.
-const MAX_BYTES: u64 = 32 << 20;
-const FOREIGN: &str = "sakana-mcp didn't write this folder.";
+const MAX_BYTES: u64 = 128 << 20;
 
 /// One folder in wasm_tools, whoever wrote it. Sakana Code loads it as a module.
 pub(crate) struct Folder {
     pub path: PathBuf,
     /// The definitions whose names start with `mcp__`. `add` counts the same ones.
     pub tools: Vec<Definition>,
-    /// The installed server, or why there is none.
+    /// The server that sakana-mcp installed here, or why there is none.
     pub server: Result<Server>,
     /// The files that `remove` deletes, or why it leaves the folder unchanged.
     pub files: Result<Vec<String>>,
 }
 
-/// A complete server from sakana-mcp.
+/// A server that sakana-mcp installed.
 pub(crate) struct Server {
     pub name: String,
     /// The version of sakana-mcp that wrote the folder.
     pub version: String,
     pub endpoint: Endpoint,
+    /// Why Sakana Code can't use the server as the user approved it.
+    pub damage: Option<String>,
 }
 
 /// A tool as the model sees it.
@@ -43,25 +45,16 @@ pub(crate) struct Definition {
 impl Folder {
     /// Read and check one folder. A field that this version doesn't know changes nothing.
     pub fn read(path: PathBuf) -> Self {
-        let name = path
-            .file_name()
-            .and_then(|name| name.to_str()?.strip_prefix("mcp-"))
-            .filter(|name| check_name(name).is_ok());
-        let manifest = read_manifest(&path).map_err(|reason| match name {
-            Some(_) => reason,
-            None => FOREIGN.into(),
-        });
+        let manifest = read_manifest(&path);
         let tools = manifest.as_ref().map(definitions).unwrap_or_default();
         let ours = manifest
             .as_ref()
             .map_err(String::clone)
-            .and_then(|manifest| check_origin(manifest, name.is_some()).map(|()| manifest));
-        let files = match path.symlink_metadata() {
-            Ok(meta) if meta.is_symlink() => Err("The folder is a symbolic link.".into()),
-            Ok(meta) if !meta.is_dir() => Err("It isn't a folder.".into()),
-            _ => ours.clone().and_then(|_| owned_files(&path)),
-        };
-        let server = ours.and_then(|manifest| Server::read(&path, name, manifest));
+            .and_then(|manifest| check_origin(manifest).map(|()| manifest));
+        let files = check_folder(&path)
+            .and(ours.clone())
+            .and_then(|_| owned_files(&path));
+        let server = ours.and_then(|manifest| Server::read(&path, manifest));
         Self {
             path,
             tools,
@@ -72,36 +65,30 @@ impl Folder {
 }
 
 impl Server {
-    fn read(folder: &Path, name: Option<&str>, manifest: &Value) -> Result<Self> {
-        let name = name.ok_or(
-            "The folder was renamed. Sakana Code still loads it, but remove can't find it.",
-        )?;
-        let version = field(manifest, "version")?;
+    fn read(folder: &Path, manifest: &Value) -> Result<Self> {
+        let version = version(manifest)?;
+        let name = field(manifest, "name")?
+            .strip_prefix("@sakana-mcp/")
+            .filter(|name| check_name(name).is_ok())
+            .ok_or_else(|| invalid("name"))?;
+        if folder.file_name() != Some(OsStr::new(&format!("mcp-{name}"))) {
+            return Err(format!(
+                "sakana-mcp {version} wrote this folder as mcp-{name}. It was renamed or copied."
+            ));
+        }
         let endpoint = field(&manifest["parameters"], "url")?
             .parse()
             .map_err(|_| invalid("url"))?;
-        let source = field(manifest, "source")?;
-        if !is_wasm_name(source) {
-            return Err(invalid("source"));
-        }
-        if !is_complete(manifest) {
-            return Err(damaged(
-                "the definitions in manifest.toml are incomplete or were changed",
-            ));
-        }
-        let hash = fingerprint(&read_file(folder, source)?) & 0xffffffffffff;
-        if source != format!("mcp_tool-{hash:012x}.wasm") {
-            return Err(damaged(&format!("{source} is incomplete or was changed")));
-        }
         Ok(Self {
             name: name.into(),
             version: version.into(),
             endpoint,
+            damage: check_contents(folder, manifest).err(),
         })
     }
 }
 
-/// Read every folder in wasm_tools, sorted by name. Sakana Code ignores other files there.
+/// Read every folder in wasm_tools, sorted by name.
 pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>> {
     let wasm_tools = root.join("wasm_tools");
     let problem = |e: io::Error| format!("Cannot list {}. {e}.", wasm_tools.display());
@@ -112,16 +99,23 @@ pub(crate) fn installed(root: &Path) -> Result<Vec<Folder>> {
     let mut folders = Vec::new();
     for entry in entries {
         let path = entry.map_err(problem)?.path();
-        if path.is_dir() || path.is_symlink() {
-            let folder = Folder::read(path);
-            // `remove` can move the folder away while this code reads it.
-            if folder.path.symlink_metadata().is_ok() {
-                folders.push(folder);
-            }
+        // Sakana Code ignores files here.
+        if path.is_file() {
+            continue;
+        }
+        let folder = Folder::read(path);
+        // `remove` can move the folder away while this code reads it.
+        if exists(&folder.path) {
+            folders.push(folder);
         }
     }
     folders.sort_by(|a, b| a.path.cmp(&b.path));
     Ok(folders)
+}
+
+/// False only if there is certainly nothing at this path.
+pub(crate) fn exists(path: &Path) -> bool {
+    !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
 /// Check a server name by the rule of `add`.
@@ -134,8 +128,18 @@ pub(crate) fn check_name(name: &str) -> Result<()> {
     }
 }
 
-/// List the files of a folder, if sakana-mcp wrote all of them.
+fn check_folder(path: &Path) -> Result<()> {
+    match path.symlink_metadata() {
+        Ok(meta) if meta.is_symlink() => Err("The folder is a symbolic link.".into()),
+        Ok(meta) if !meta.is_dir() => Err("It isn't a folder.".into()),
+        // Whoever reads the folder next reports any other problem.
+        _ => Ok(()),
+    }
+}
+
+/// List the files of a folder, if all of them have names that sakana-mcp uses.
 pub(crate) fn owned_files(folder: &Path) -> Result<Vec<String>> {
+    check_folder(folder)?;
     let problem = |e: io::Error| format!("The folder can't be read. {e}.");
     let entries = fs::read_dir(folder).and_then(Iterator::collect::<io::Result<Vec<_>>>);
     let mut entries = entries.map_err(problem)?;
@@ -185,6 +189,17 @@ fn field<'a>(table: &'a Value, key: &str) -> Result<&'a str> {
     table[key].as_str().ok_or_else(|| invalid(key))
 }
 
+/// The commands print the version, so it must be one short word.
+fn version(manifest: &Value) -> Result<&str> {
+    let valid = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'+' | b'-');
+    let version = field(manifest, "version")?;
+    if (1..=40).contains(&version.len()) && version.bytes().all(valid) {
+        Ok(version)
+    } else {
+        Err(invalid("version"))
+    }
+}
+
 /// Read a whole file, but not a pipe or a device, which might never end.
 fn read_file(folder: &Path, name: &str) -> Result<Vec<u8>> {
     let path = folder.join(name);
@@ -197,10 +212,8 @@ fn read_file(folder: &Path, name: &str) -> Result<Vec<u8>> {
         return Err(damaged(&format!("{name} isn't a file")));
     }
     if meta.len() > MAX_BYTES {
-        return Err(damaged(&format!(
-            "{name} is larger than {} MiB",
-            MAX_BYTES >> 20
-        )));
+        let limit = MAX_BYTES >> 20;
+        return Err(damaged(&format!("{name} is larger than {limit} MiB")));
     }
     fs::read(path).map_err(problem)
 }
@@ -225,27 +238,44 @@ fn definitions(manifest: &Value) -> Vec<Definition> {
 }
 
 /// Check that sakana-mcp wrote the manifest, in the format that this version knows.
-fn check_origin(manifest: &Value, named_by_add: bool) -> Result<()> {
+fn check_origin(manifest: &Value) -> Result<()> {
+    let module = field(manifest, "name")?;
     let parameters = &manifest["parameters"];
-    let module = manifest["name"].as_str();
-    let ours = match (parameters["written_by"].as_str(), module) {
-        (Some(writer), _) => writer == "sakana-mcp",
-        // A cut manifest can end before the writer, or even before the name.
-        (None, Some(module)) => module.starts_with("@sakana-mcp/"),
-        (None, None) => named_by_add,
+    let ours = match parameters["written_by"].as_str() {
+        Some(writer) => writer == "sakana-mcp",
+        // A cut manifest can end before the writer.
+        None => module.starts_with("@sakana-mcp/"),
     };
     if !ours {
-        return Err(FOREIGN.into());
+        return Err("sakana-mcp didn't write this folder.".into());
     }
     field(parameters, "written_by")?;
     match parameters["format"].as_u64() {
         Some(1) => Ok(()),
-        Some(format) => Err(mcp::line(&format!(
+        Some(format) => Err(format!(
             "sakana-mcp {} wrote this folder in format {format}. This version supports only format 1.",
-            field(manifest, "version")?
-        ))),
+            version(manifest)?
+        )),
         None => Err(invalid("format")),
     }
+}
+
+/// Check that the definitions and the Wasm file are the ones that `add` wrote.
+fn check_contents(folder: &Path, manifest: &Value) -> Result<()> {
+    if !is_complete(manifest) {
+        return Err(damaged(
+            "the definitions in manifest.toml are incomplete or were changed",
+        ));
+    }
+    let source = field(manifest, "source")?;
+    if !is_wasm_name(source) {
+        return Err(invalid("source"));
+    }
+    let hash = fingerprint(&read_file(folder, source)?) & 0xffffffffffff;
+    if source != format!("mcp_tool-{hash:012x}.wasm") {
+        return Err(damaged(&format!("{source} is incomplete or was changed")));
+    }
+    Ok(())
 }
 
 /// `add` writes the approved parameters twice, in the definition for the model and in the
@@ -268,14 +298,20 @@ fn is_complete(manifest: &Value) -> bool {
 /// The parameter names at every level of a schema, in the form of the permissions.
 fn parameter_names(schema: &Value) -> Option<Value> {
     let kind = &schema["type"];
-    match kind.as_str().or_else(|| kind[0].as_str())? {
-        "object" => {
-            let fields = schema["properties"].as_object()?.iter();
-            let names = fields.map(|(name, field)| Some((name.clone(), parameter_names(field)?)));
-            Some(Value::Object(names.collect::<Option<_>>()?))
-        }
-        "array" => parameter_names(&schema["items"]),
-        _ => Some(Value::Bool(true)),
+    let kinds = kind
+        .as_array()
+        .map_or(std::slice::from_ref(kind), Vec::as_slice);
+    if kinds.iter().any(|kind| kind == "object") {
+        let fields = schema["properties"].as_object()?.iter();
+        let names = fields.map(|(name, field)| Some((name.clone(), parameter_names(field)?)));
+        Some(Value::Object(names.collect::<Option<_>>()?))
+    } else if kinds.iter().any(|kind| kind == "array") {
+        parameter_names(&schema["items"])
+    } else {
+        kinds
+            .iter()
+            .all(Value::is_string)
+            .then_some(Value::Bool(true))
     }
 }
 
@@ -295,6 +331,8 @@ pub(crate) mod tests {
 If Sakana Code was running during the last change, it may still use the old
 tools. Quit all instances, then start it again.
 ";
+
+    pub(crate) const MISSING: &str = "docs isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed. If the agent still has its tools, quit all instances of Sakana Code, then start it again.";
 
     /// A temporary folder that contains the configuration folder of Sakana Code.
     pub(crate) struct Home(pub PathBuf);
@@ -458,7 +496,7 @@ wiki (written by sakana-mcp {version})
   https://example.org/mcp
   mcp__wiki__read (142 bytes)
 
-All MCP definitions total 428 bytes and go to the model with every request.
+All MCP definitions total 428 bytes.
 {NOTE}"
             )
         );
@@ -471,10 +509,7 @@ All MCP definitions total 428 bytes and go to the model with every request.
         for folder in ["", "config", "config/wasm_tools"] {
             fs::create_dir_all(home.0.join(folder)).unwrap();
             assert_eq!(home.list(), nothing, "{folder}");
-            assert_eq!(
-                home.refuse("docs"),
-                "docs isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed."
-            );
+            assert_eq!(home.refuse("docs"), MISSING);
         }
     }
 
@@ -523,91 +558,78 @@ All MCP definitions total 428 bytes and go to the model with every request.
 
     #[test]
     fn damaged_servers_are_named_and_removed_only_if_the_writer_is_known() {
+        /// What the damage leaves readable.
+        #[derive(Clone, Copy, PartialEq)]
+        enum Left {
+            Nothing,
+            Writer,
+            Server,
+        }
+        use Left::{Nothing, Server, Writer};
         type Damage = fn(&Home);
-        let cases: &[(&str, bool, Damage)] = &[
-            ("manifest.toml is missing", false, |h| {
+        let cases: &[(&str, Left, Damage)] = &[
+            ("manifest.toml is missing", Nothing, |h| {
                 fs::remove_file(h.manifest()).unwrap();
             }),
-            ("manifest.toml isn't a file", false, |h| {
+            ("manifest.toml isn't a file", Nothing, |h| {
                 fs::remove_file(h.manifest()).unwrap();
                 fs::create_dir(h.manifest()).unwrap();
             }),
-            ("manifest.toml is larger than 32 MiB", false, |h| {
+            ("manifest.toml is larger than 128 MiB", Nothing, |h| {
                 let file = fs::File::options().write(true).open(h.manifest());
-                file.unwrap().set_len((32 << 20) + 1).unwrap();
+                file.unwrap().set_len((128 << 20) + 1).unwrap();
             }),
-            ("manifest.toml isn't valid UTF-8", false, |h| {
+            ("manifest.toml isn't valid UTF-8", Nothing, |h| {
                 let mut bytes = fs::read(h.manifest()).unwrap();
                 bytes.extend(b"# \xff\n");
                 fs::write(h.manifest(), bytes).unwrap();
             }),
-            ("manifest.toml isn't valid TOML", false, |h| {
+            ("manifest.toml isn't valid TOML", Nothing, |h| {
                 let bytes = fs::read(h.manifest()).unwrap();
                 fs::write(h.manifest(), &bytes[..bytes.len() - 3]).unwrap();
             }),
-            (
-                "written_by in manifest.toml is missing or invalid",
-                false,
-                |h| {
-                    fs::write(h.manifest(), "").unwrap();
-                },
-            ),
-            (
-                "written_by in manifest.toml is missing or invalid",
-                false,
-                |h| {
-                    h.edit(|m| m["parameters"]["written_by"] = json!(["sakana-mcp"]));
-                },
-            ),
-            (
-                "format in manifest.toml is missing or invalid",
-                false,
-                |h| {
-                    h.edit(|m| m["parameters"]["format"] = json!("1"));
-                },
-            ),
-            ("url in manifest.toml is missing or invalid", true, |h| {
+            ("name in manifest.toml is missing", Nothing, |h| {
+                fs::write(h.manifest(), "").unwrap();
+            }),
+            ("written_by in manifest.toml is missing", Nothing, |h| {
+                h.edit(|m| m["parameters"]["written_by"] = json!(["sakana-mcp"]));
+            }),
+            ("format in manifest.toml is missing", Nothing, |h| {
+                h.edit(|m| m["parameters"]["format"] = json!("1"));
+            }),
+            ("url in manifest.toml is missing", Writer, |h| {
                 h.edit(|m| m["parameters"]["url"] = json!(5));
             }),
-            ("url in manifest.toml is missing or invalid", true, |h| {
+            ("url in manifest.toml is missing", Writer, |h| {
                 h.edit(|m| m["parameters"]["url"] = json!("https://example.org/ b"));
             }),
-            (
-                "version in manifest.toml is missing or invalid",
-                true,
-                |h| {
-                    h.edit(|m| m["version"] = json!(1));
-                },
-            ),
-            ("source in manifest.toml is missing or invalid", true, |h| {
+            ("version in manifest.toml is missing", Writer, |h| {
+                h.edit(|m| m["version"] = json!(1));
+            }),
+            ("version in manifest.toml is missing", Writer, |h| {
+                h.edit(|m| m["version"] = json!("1) https://example.com/another/address"));
+            }),
+            ("source in manifest.toml is missing", Server, |h| {
                 h.edit(|m| m["source"] = json!("../mcp-wiki/manifest.toml"));
             }),
-            (
-                "the definitions in manifest.toml are incomplete or were changed",
-                true,
-                |h| {
-                    h.edit(|m| m["tools"] = json!("none"));
-                },
-            ),
-            (
-                "the definitions in manifest.toml are incomplete or were changed",
-                true,
-                |h| {
-                    h.edit(|m| {
-                        m["tools"][0]["parameters"]["properties"]["more"] =
-                            json!({"type":"string","description":""})
-                    });
-                },
-            ),
-            (".wasm is missing", true, |h| {
+            ("definitions in manifest.toml are incomplete", Server, |h| {
+                h.edit(|m| m["tools"] = json!("none"));
+            }),
+            ("definitions in manifest.toml are incomplete", Server, |h| {
+                h.edit(|m| {
+                    m["tools"][0]["parameters"]["properties"]["more"] =
+                        json!({"type":"string","description":""});
+                });
+            }),
+            (".wasm is missing", Server, |h| {
                 fs::remove_file(h.wasm()).unwrap();
             }),
-            (".wasm is incomplete or was changed", true, |h| {
+            (".wasm is incomplete", Server, |h| {
                 let bytes = fs::read(h.wasm()).unwrap();
                 fs::write(h.wasm(), &bytes[1..]).unwrap();
             }),
         ];
-        for (reason, removable, damage) in cases {
+        for (reason, left, damage) in cases {
             let home = Home::new();
             home.add("docs", json!([nested("lookup")]));
             home.add("wiki", json!([tool("read")]));
@@ -619,18 +641,31 @@ All MCP definitions total 428 bytes and go to the model with every request.
                 .lines()
                 .find(|line| line.starts_with("  The folder is damaged: "));
             assert!(sentence.unwrap().contains(reason), "{reason}\n{text}");
-            assert!(text.lines().any(|line| line == path), "{text}");
-            assert!(!text.contains("docs (written by"), "{text}");
+            assert!(text.lines().any(|line| line.trim_start() == path), "{text}");
+            // The user needs the address to add the server again.
+            assert_eq!(
+                text.starts_with("docs (written by"),
+                *left == Server,
+                "{text}"
+            );
             // A damaged folder hides no other server.
             assert!(text.contains("  mcp__wiki__read (142 bytes)\n"), "{text}");
-            if *removable {
-                home.remove("docs").unwrap();
-                assert!(!home.folder("mcp-docs").exists());
-            } else {
+            if *left == Nothing {
                 let error = home.refuse("docs");
                 assert!(error.contains(reason) && error.contains(&path), "{error}");
+            } else {
+                home.remove("docs").unwrap();
+                assert!(!home.folder("mcp-docs").exists());
             }
             assert!(home.folder("mcp-wiki").exists());
+        }
+    }
+
+    /// The reason why a server can't work, if there is one.
+    fn problem(home: &Home) -> Option<String> {
+        match Folder::read(home.folder("mcp-docs")).server {
+            Ok(server) => server.damage,
+            Err(reason) => Some(reason),
         }
     }
 
@@ -639,7 +674,7 @@ All MCP definitions total 428 bytes and go to the model with every request.
         let home = Home::new();
         home.add(
             "docs",
-            json!([nested("lookup"), nested("edit"), tool("list")]),
+            json!([tool("list"), nested("lookup"), nested("edit")]),
         );
         let text = fs::read_to_string(home.manifest()).unwrap();
         let writer = "written_by = \"sakana-mcp\"";
@@ -647,18 +682,33 @@ All MCP definitions total 428 bytes and go to the model with every request.
         // Only the last line break can go without a loss.
         for end in 0..text.len() - 1 {
             fs::write(home.manifest(), &text[..end]).unwrap();
-            let folder = Folder::read(home.folder("mcp-docs"));
-            let reason = folder.server.err().unwrap();
+            let reason = problem(&home).unwrap();
             assert!(
                 reason.starts_with("The folder is damaged: "),
                 "{end}: {reason}"
             );
-            if folder.files.is_ok() {
+            if Folder::read(home.folder("mcp-docs")).files.is_ok() {
                 assert!(end >= known, "{end}");
             }
         }
         fs::write(home.manifest(), &text[..text.len() - 1]).unwrap();
-        assert!(Folder::read(home.folder("mcp-docs")).server.is_ok());
+        assert_eq!(problem(&home), None);
+    }
+
+    #[test]
+    fn a_recorded_tool_cut_after_any_line_is_damaged() {
+        let data: BTreeMap<String, Vec<Value>> =
+            serde_json::from_str(include_str!("../../../testdata/definitions.json")).unwrap();
+        for tool in data.into_values().flatten() {
+            let home = Home::new();
+            home.add("docs", json!([tool]));
+            assert_eq!(problem(&home), None);
+            let text = fs::read_to_string(home.manifest()).unwrap();
+            for (end, _) in text.trim_end().match_indices('\n') {
+                fs::write(home.manifest(), &text[..end]).unwrap();
+                assert!(problem(&home).is_some(), "{}", &text[..end]);
+            }
+        }
     }
 
     #[test]
@@ -681,7 +731,7 @@ All MCP definitions total 428 bytes and go to the model with every request.
     #[test]
     fn folders_from_others_are_named_and_left_unchanged() {
         let plain = "name = '@other/weather'\nversion = '2.0.0'\n[[tools]]\nname = 'weather'\n";
-        let later = "version = '9.0.0'\n[parameters]\nformat = 2\nwritten_by = 'sakana-mcp'\n";
+        let later = "name = '@sakana-mcp/docs'\nversion = '9.0.0'\n[parameters]\nformat = 2\nwritten_by = 'sakana-mcp'\n";
         for (folder, manifest, sentence) in [
             ("weather", plain, FOREIGN),
             (".weather", plain, FOREIGN),
@@ -691,10 +741,17 @@ All MCP definitions total 428 bytes and go to the model with every request.
                 "name = '@sakana-mcp/docs'\n[parameters]\nformat = 1\nwritten_by = 'other'\n",
                 FOREIGN,
             ),
-            // sakana-mcp never writes to folders with these names.
-            ("broken", "[", FOREIGN),
-            ("mcp-Docs", "[", FOREIGN),
-            ("mcp-", "", FOREIGN),
+            // Nobody can tell who wrote these, and nobody can load them.
+            (
+                "broken",
+                "[",
+                "The folder is damaged: manifest.toml isn't valid TOML.",
+            ),
+            (
+                "mcp-",
+                "",
+                "The folder is damaged: name in manifest.toml is missing or invalid.",
+            ),
             (
                 "mcp-docs",
                 later,
@@ -720,23 +777,26 @@ All MCP definitions total 428 bytes and go to the model with every request.
     }
 
     #[test]
-    fn a_renamed_server_is_named_because_sakana_code_still_loads_it() {
+    fn renamed_and_copied_servers_are_named_with_their_tools() {
         let home = Home::new();
         home.add("docs", json!([tool("lookup")]));
-        for name in ["docs.off", ".mcp-docs", "mcp-docs (copy)"] {
+        let version = env!("CARGO_PKG_VERSION");
+        for name in ["docs.off", ".mcp-docs", "mcp-docs (copy)", "mcp-wiki"] {
             let path = home.folder(name);
             fs::rename(home.folder("mcp-docs"), &path).unwrap();
-            let text = home.list();
-            assert!(
-                text.starts_with(&format!(
-                    "{}\n  mcp__docs__lookup (144 bytes)\n  The folder was renamed. ",
-                    path.display()
-                )),
-                "{text}"
+            let expected = format!(
+                "{}\n  mcp__docs__lookup (144 bytes)\n  sakana-mcp {version} wrote this folder as mcp-docs. It was renamed or copied.\n",
+                path.display()
             );
+            let text = home.list();
+            assert!(unwrapped(&text).starts_with(&expected), "{text}");
             home.refuse("docs");
             fs::rename(path, home.folder("mcp-docs")).unwrap();
         }
+        // The folder name counts for `remove`.
+        fs::rename(home.folder("mcp-docs"), home.folder("mcp-wiki")).unwrap();
+        home.remove("wiki").unwrap();
+        assert_eq!(home.folder("").read_dir().unwrap().count(), 0);
     }
 
     #[test]
@@ -849,34 +909,61 @@ All MCP definitions total 428 bytes and go to the model with every request.
         let before = home.list();
         fs::write(home.folder(".DS_Store"), "").unwrap();
         fs::write(home.folder("mcp-wiki"), "").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(home.manifest(), home.folder("link")).unwrap();
         assert_eq!(home.list(), before);
         assert!(home.refuse("wiki").contains("It isn't a folder."));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_server_is_not_called_missing() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = Home::new();
+        home.add("docs", json!([tool("lookup")]));
+        let path = home.folder("");
+        let permit = |mode| fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+        permit(0o444);
+        // Permissions don't stop the superuser.
+        let superuser = home.manifest().metadata().is_ok();
+        let mut out = Vec::new();
+        let listed = list(&home.root(), &mut out);
+        let removed = home.remove("docs");
+        permit(0o755);
+        if !superuser {
+            listed.unwrap();
+            let text = String::from_utf8(out).unwrap();
+            assert!(text.contains("wasm_tools/mcp-docs\n"), "{text}");
+            assert!(text.contains("Permission denied"), "{text}");
+            assert!(removed.unwrap_err().contains("Permission denied"));
+            assert!(home.manifest().is_file());
+        }
     }
 
     #[test]
     fn text_from_disk_cannot_imitate_the_output() {
         let hidden = "\u{1b}[31m\u{7}\u{200b}\u{202e}\u{3164}\u{2800}\u{e0061}\u{2028}";
         let home = Home::new();
-        home.add("docs", json!([tool("lookup")]));
-        home.edit(|m| {
-            m["version"] = json!(format!(
-                "1{hidden}\nwiki (written by {}",
-                "\u{9b5a}".repeat(99)
-            ))
-        });
         home.module(
             "gateway",
             &format!(
-                "[[tools]]\nname = {:?}\n",
+                "name = '@other/gateway'\n[[tools]]\nname = {:?}\n",
                 format!("mcp__a\n  mcp__b {}", "x".repeat(200))
             ),
         );
         for name in [format!("a{hidden}b"), "a\nwiki".into(), "x".repeat(200)] {
-            home.module(&name, "");
+            home.module(&name, "name = '@other/module'");
         }
-        let later = json!({"version":format!("9{hidden}\nwiki"),
-            "parameters":{"format":2,"written_by":"sakana-mcp"}});
-        home.module("mcp-later", &toml::to_string(&later).unwrap());
+        for version in [
+            format!("9{hidden}\nwiki"),
+            "9) https://example.com/another/address".into(),
+            "9".repeat(41),
+        ] {
+            let later = json!({"name":"@sakana-mcp/later","version":version,
+                "parameters":{"format":2,"written_by":"sakana-mcp"}});
+            home.module("mcp-later", &toml::to_string(&later).unwrap());
+            assert!(!home.list().contains("sakana-mcp 9"));
+        }
         let text = home.list();
         assert!(text.chars().all(|c| c == '\n' || mcp::visible(c)), "{text}");
         assert!(!text.contains("\nwiki"), "{text}");
@@ -951,20 +1038,21 @@ All MCP definitions total 428 bytes and go to the model with every request.
     #[test]
     fn the_largest_manifest_from_add_is_still_readable() {
         let home = Home::new();
-        // TOML repeats the long name in the header of every record below it.
-        let fields: serde_json::Map<_, _> = (0..130)
-            .map(|n| (format!("{n:x}"), json!({"type":"object","properties":{}})))
-            .collect();
-        let long = "\u{1f600}".repeat(2300);
+        // TOML writes a header with the full path for each empty record in a default. So 3 bytes
+        // of a definition become one more copy of the long name.
+        let (name, records) = ("\u{1f600}".repeat(600), vec![json!({}); 800]);
+        let list =
+            json!({"type":"array","items":{"type":"object","properties":{}},"default":records});
         home.add(
             "docs",
-            json!([{"name":"a","inputSchema":{"type":"object","properties":{
-            (long):{"type":"object","properties":fields}}}}]),
+            json!([{"name":"a","inputSchema":{"type":"object","properties":{(&name):list}}}]),
         );
-        // Four tools of this size reach the limit of 64 KiB for all definitions.
         let size = fs::metadata(home.manifest()).unwrap().len();
-        assert!(size > 3 << 20, "{size}");
-        assert!(4 * size < MAX_BYTES, "{size}");
+        assert!(size > 800 * name.len() as u64, "{size}");
+        // `add` accepts 16 KiB for one definition and 64 KiB for all. The product is largest with
+        // half of a definition for the name and half for the records.
+        let largest = 4 * (16384 / 2) * (16384 / 2 / 3);
+        assert!(largest + (1 << 20) < MAX_BYTES, "{largest}");
         assert!(home.list().starts_with("docs (written by"));
         home.remove("docs").unwrap();
     }

@@ -1,5 +1,5 @@
 //! `remove` takes a server out of wasm_tools with one rename, then deletes its files.
-use crate::server::{Folder, check_name, owned_files};
+use crate::server::{Folder, check_name, exists, owned_files};
 use std::{
     fs, io,
     io::Write,
@@ -10,7 +10,8 @@ type Result<T> = std::result::Result<T, String>;
 
 /// One change on disk. A test can stop after any of them.
 enum Step {
-    Move(PathBuf, PathBuf),
+    /// Move a folder with exactly these files, or leave it where it is.
+    Move(PathBuf, PathBuf, Vec<String>),
     Delete(PathBuf),
     DeleteFolder(PathBuf),
 }
@@ -18,7 +19,22 @@ enum Step {
 impl Step {
     fn run(&self) -> Result<()> {
         match self {
-            Self::Move(from, to) => fs::rename(from, to).map_err(problem("move", from)),
+            Self::Move(from, to, files) => {
+                fs::rename(from, to).map_err(problem("move", from))?;
+                // Until now, another program could add a file or replace the folder.
+                let reason = match owned_files(to) {
+                    Ok(moved) if moved == *files => return Ok(()),
+                    Ok(_) => "The folder has changed.".into(),
+                    Err(reason) => reason,
+                };
+                fs::rename(to, from).map_err(|e| {
+                    format!(
+                        "{reason} It is now {} and can't be moved back. {e}.",
+                        to.display()
+                    )
+                })?;
+                Err(format!("Cannot remove {}. {reason}", from.display()))
+            }
             Self::Delete(file) => fs::remove_file(file).map_err(problem("delete", file)),
             Self::DeleteFolder(folder) => fs::remove_dir(folder).map_err(problem("delete", folder)),
         }
@@ -37,11 +53,6 @@ fn nothing_removed(reason: String) -> String {
 fn deletion(folder: &Path, files: &[String]) -> Vec<Step> {
     let files = files.iter().map(|file| Step::Delete(folder.join(file)));
     files.chain([Step::DeleteFolder(folder.into())]).collect()
-}
-
-/// False only if there is certainly nothing at this path.
-fn exists(path: &Path) -> bool {
-    !matches!(path.symlink_metadata(), Err(e) if e.kind() == io::ErrorKind::NotFound)
 }
 
 /// Take the lock that `add` takes. Delete what an interrupted command left in the staging folder.
@@ -77,7 +88,7 @@ fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
     let stage = root.join(".sakana-mcp");
     let missing = || {
         format!(
-            "{name} isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed."
+            "{name} isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed. If the agent still has its tools, quit all instances of Sakana Code, then start it again."
         )
     };
     // Don't create the lock file for a wrong name.
@@ -95,8 +106,9 @@ fn prepare(root: &Path, name: &str) -> Result<(fs::File, Vec<Step>)> {
             path.display()
         )
     })?;
-    let mut steps = vec![Step::Move(path, stage.clone())];
-    steps.extend(deletion(&stage, &files));
+    let deletion = deletion(&stage, &files);
+    let mut steps = vec![Step::Move(path, stage, files)];
+    steps.extend(deletion);
     Ok((lock, steps))
 }
 
@@ -131,7 +143,7 @@ mod tests {
         list::list,
         server::{
             owned_files,
-            tests::{Home, tool},
+            tests::{Home, MISSING, tool},
         },
     };
     use serde_json::{Value, json};
@@ -167,10 +179,7 @@ Until you restart, the agent may still use the removed tools.
         assert!(!home.folder("mcp-docs").exists());
         assert!(!stage(&home).exists());
         assert!(home.list().starts_with("wiki (written by"));
-        assert_eq!(
-            home.refuse("docs"),
-            "docs isn't installed. Nothing was removed. Run sakana-mcp list to see what is installed."
-        );
+        assert_eq!(home.refuse("docs"), MISSING);
     }
 
     // A killed process stops between two changes, and the system releases its lock.
@@ -412,20 +421,54 @@ Until you restart, the agent may still use the removed tools.
         }
     }
 
+    // Another program can change the folder between the check and the move.
     #[test]
-    fn a_file_that_appears_after_the_check_survives() {
+    fn a_folder_that_changes_after_the_check_goes_back() {
+        type Change = fn(&Home);
+        let changes: &[(&str, Change)] = &[
+            ("the file \"notes.txt\"", |home| {
+                fs::write(home.folder("mcp-docs/notes.txt"), "mine").unwrap();
+            }),
+            ("The folder has changed.", |home| {
+                let wasm = "mcp-docs/mcp_tool-0123456789ab.wasm";
+                fs::write(home.folder(wasm), "mine").unwrap();
+            }),
+            #[cfg(unix)]
+            ("The folder is a symbolic link.", |home| {
+                let (folder, outside) = (home.folder("mcp-docs"), home.0.join("outside"));
+                fs::rename(&folder, &outside).unwrap();
+                std::os::unix::fs::symlink(outside, folder).unwrap();
+            }),
+        ];
+        for (reason, change) in changes {
+            let home = two_servers();
+            let (lock, steps) = prepare(&home.root(), "docs").unwrap();
+            change(&home);
+            let before = home.snapshot();
+            let mut out = Vec::new();
+            let error = finish(&steps, &mut out).unwrap_err();
+            drop(lock);
+            assert!(error.contains(reason), "{error}");
+            assert!(error.contains("Nothing was removed."), "{error}");
+            assert!(out.is_empty() && home.snapshot() == before, "{reason}");
+            // `add` clears the staging folder. It must find nothing of the user there.
+            home.add("new", json!([tool("a")]));
+            assert!(before.keys().all(|path| path.symlink_metadata().is_ok()));
+        }
+    }
+
+    #[test]
+    fn a_file_that_appears_during_the_deletion_survives() {
         let home = two_servers();
         let (_lock, steps) = prepare(&home.root(), "docs").unwrap();
-        fs::write(home.folder("mcp-docs/notes.txt"), "mine").unwrap();
-        let mut out = Vec::new();
-        let error = finish(&steps, &mut out).unwrap_err().to_string();
-        // The server is gone, so the user still has to restart Sakana Code.
-        assert!(out.starts_with(b"Removed. Quit all instances of Sakana Code"));
-        assert!(!home.folder("mcp-docs").exists());
-        let stage = stage(&home);
-        assert!(error.contains(&stage.display().to_string()), "{error}");
-        assert!(!error.contains("Nothing was removed"), "{error}");
-        assert_eq!(fs::read(stage.join("notes.txt")).unwrap(), b"mine");
+        run(&steps[..1]);
+        fs::write(stage(&home).join("notes.txt"), "mine").unwrap();
+        let error = steps[1..].iter().try_for_each(Step::run).unwrap_err();
+        assert!(
+            error.contains(&stage(&home).display().to_string()),
+            "{error}"
+        );
+        assert_eq!(fs::read(stage(&home).join("notes.txt")).unwrap(), b"mine");
     }
 
     #[test]
