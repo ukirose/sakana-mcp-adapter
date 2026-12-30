@@ -80,17 +80,25 @@ fn failure(result: Output) -> String {
 #[test]
 fn documented_examples_match_the_output() {
     let home = Home::new("examples");
-    let example = |document: &str, args: &[&str]| {
-        let text = home.success(args).replace(
-            &home.root().display().to_string(),
-            "/home/you/.config/ai.sakana.sakanacode",
-        );
+    let version = |number: &str| format!("written by sakana-mcp {number}");
+    let example = |documents: &[&str], args: &[&str]| {
+        let text = home
+            .success(args)
+            .replace(
+                &home.root().display().to_string(),
+                "/home/you/.config/ai.sakana.sakanacode",
+            )
+            // The documents keep their examples when the version changes.
+            .replace(&version(env!("CARGO_PKG_VERSION")), &version("0.1.0"));
         let example = format!("$ sakana-mcp {}\n{text}```\n", args.join(" "));
-        assert!(document.contains(&example), "{example}");
+        for document in documents {
+            assert!(document.contains(&example), "{example}");
+        }
     };
     home.deepwiki();
     let readme = include_str!("../../../README.md");
-    example(readme, &["list"]);
+    let architecture = include_str!("../../../docs/architecture.md");
+    example(&[readme], &["list"]);
 
     let folder = home.folder("mcp-docs");
     fs::create_dir(&folder).unwrap();
@@ -98,9 +106,9 @@ fn documented_examples_match_the_output() {
     let folder = home.folder("weather");
     fs::create_dir(&folder).unwrap();
     fs::write(folder.join("manifest.toml"), "name = '@std/weather'").unwrap();
-    example(include_str!("../../../docs/architecture.md"), &["list"]);
+    example(&[architecture], &["list"]);
 
-    example(readme, &["remove", "deepwiki"]);
+    example(&[readme, architecture], &["remove", "deepwiki"]);
 }
 
 #[test]
