@@ -6,6 +6,9 @@ mod ask;
 mod define;
 mod folder;
 mod http;
+mod list;
+mod remove;
+mod server;
 
 use define::Approved;
 use mcp::{Endpoint, Found};
@@ -113,14 +116,16 @@ wasm_tools and restart Sakana Code.
     }
 }
 
-/// Run the add command with arguments after the program name.
+/// Run one command with the arguments after the program name.
 pub fn run(args: &[String]) -> Result<()> {
     let usage = "Usage: sakana-mcp add NAME URL [--timeout SECONDS]
+       sakana-mcp list
+       sakana-mcp remove NAME
   NAME     1 to 24 characters using only a-z, 0-9, and hyphens.
   URL      Use HTTPS. HTTP is allowed only for localhost and 127.0.0.1.
   SECONDS  Time limit per call in seconds (1 to 300, default 30).";
     let (name, url, timeout) = match args {
-        [flag] if matches!(flag.as_str(), "-h" | "--help") => {
+        [.., flag] if matches!(flag.as_str(), "-h" | "--help") => {
             writeln!(std::io::stdout(), "{usage}")?;
             return Ok(());
         }
@@ -131,6 +136,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 env!("CARGO_PKG_VERSION")
             )?;
             return Ok(());
+        }
+        [cmd] if cmd == "list" => return list::list(&folder::root()?, std::io::stdout().lock()),
+        [cmd, name] if cmd == "remove" => {
+            return remove::remove(&folder::root()?, name, std::io::stdout().lock());
         }
         [cmd, name, url] if cmd == "add" => (name, url, 30),
         [cmd, name, url, flag, n] | [cmd, flag, n, name, url]
