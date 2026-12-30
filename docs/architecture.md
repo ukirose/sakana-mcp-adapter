@@ -410,7 +410,7 @@ A folder is damaged if a file or a field that `list` needs is missing or invalid
 
 `list` names a server whose folder was renamed or copied, because Sakana Code loads a folder under any name. It also names a folder without a manifest and a broken link, because they can stand in the way of `add`. If a server works but its folder is a symbolic link, `list` says so and prints the path below the tools, because `remove` refuses such a folder. `list` succeeds even if it names damaged folders. It does not know whether a module is turned off in Sakana Code (H4).
 
-Names of tools and files pass through `line` and are wrapped at 78 columns like the text in `add`. The version must be one word of at most 40 letters, digits, dots, plus signs, and hyphens. An address or a path stays on one line so that the user can copy it. Invisible characters in a path appear as codes.
+Tool names pass through `line` and are wrapped at 78 columns like the text in `add`. The version must be one word of at most 40 letters, digits, dots, plus signs, and hyphens. An address or a path stays on one line so that the user can copy it. Invisible characters in a path appear as codes.
 
 **`remove NAME`.** `remove` checks NAME by the rule of `add` and makes the changes in section 6. It asks no question.
 
