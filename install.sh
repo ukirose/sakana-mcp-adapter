@@ -61,6 +61,9 @@ main() {
   # is still empty. After a failure, that is all of them.
   existing=$dir
   while [ ! -d "$existing" ]; do existing=$(dirname "$existing"); done
+  case ${dir#"$existing"}/ in
+    */../*) fail "$dir uses .. below a folder that does not exist." ;;
+  esac
   work=
   code=
   clean() {

@@ -54,14 +54,14 @@ accept() {
   says "$text"
 }
 
-# refuse TEXT [ARGUMENT...]: install.sh fails, says TEXT, and leaves nothing behind.
+# refuse TEXT [ARGUMENT...]: install.sh fails, says TEXT, and leaves the files as they were.
 refuse() {
   text=$1
   shift
   before=$(files)
   if run "$@"; then fail 'install.sh succeeded'; fi
   says "$text"
-  [ "$(files)" = "$before" ] || fail "install.sh left something behind: $(files)"
+  [ "$(files)" = "$before" ] || fail "install.sh changed the files: $(files)"
 }
 
 # start NAME: begin a test with an empty HOME and an intact release.
@@ -111,6 +111,13 @@ start 'missing archive, with an empty folder that existed before'
 mkdir -p "$home/.local/bin"
 rm "$release"/*.tar.gz
 refuse 'Nothing was installed.'
+
+# mkdir would make "new" and then reach the empty folder "bin" through it. The cleanup
+# must not take "bin" for a folder that mkdir made.
+start 'folder behind .. in one that does not exist'
+mkdir "$home/bin"
+rm "$release"/*.tar.gz
+refuse 'uses .. below a folder that does not exist. Nothing was installed.' --dir "$home/new/../bin"
 
 start 'wrong arguments'
 refuse 'Usage: install.sh' latest

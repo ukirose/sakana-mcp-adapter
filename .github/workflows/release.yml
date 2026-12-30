@@ -163,7 +163,12 @@ jobs:
           cp "target/$TARGET/release/sakana-mcp" LICENSE README.md \
             licences/THIRD-PARTY-LICENSES.txt "release/$name"
           cd release
-          tar -czf "$name.tar.gz" "$name"
+          # Leave out who built the archive. GNU tar and the tar of macOS have different options.
+          case $RUNNER_OS in
+            Linux) owner=(--owner 0 --group 0) ;;
+            macOS) owner=(--uid 0 --gid 0) ;;
+          esac
+          tar "${owner[@]}" --numeric-owner -czf "$name.tar.gz" "$name"
           rm -r "$name"
           shasum -a 256 "$name.tar.gz" > SHA256SUMS
       - name: Install the packed program with install.sh
@@ -206,6 +211,20 @@ jobs:
           cat SHA256SUMS
           sha256sum --check --strict SHA256SUMS
           test "$(wc -l < SHA256SUMS)" -eq 4
+      # tar shows 0/0 only if the archive has no name for the owner and the group.
+      - name: Check the files, modes, and owners in each archive
+        run: |
+          for archive in release/*.tar.gz; do
+            name=$(basename "$archive" .tar.gz)
+            printf '%s\n' \
+              "-rw-r--r-- 0/0 $name/LICENSE" \
+              "-rw-r--r-- 0/0 $name/README.md" \
+              "-rw-r--r-- 0/0 $name/THIRD-PARTY-LICENSES.txt" \
+              "-rwxr-xr-x 0/0 $name/sakana-mcp" \
+              "drwxr-xr-x 0/0 $name/" > expected
+            tar -tvzf "$archive" | awk '{ print $1, $2, $6 }' | LC_ALL=C sort | tee listing
+            diff expected listing
+          done
       - name: Install from the finished files
         run: SAKANA_MCP_RELEASE=release sh install.sh --dir "$RUNNER_TEMP/bin"
       - run: cp install.sh release

@@ -96,6 +96,8 @@ sh install.sh [VERSION] [--dir FOLDER]
 
 `install.sh` gets the program for your computer from the latest release or from `VERSION`. It checks the checksum before it unpacks anything, then puts `sakana-mcp` in `~/.local/bin` or in `FOLDER`. It doesn't use `sudo` or change your shell profile. If something goes wrong, it says so and leaves nothing behind. That's what happens today because it finds no release.
 
+Apple hasn't notarized the macOS programs. If you download an archive with a browser, macOS may refuse to open `sakana-mcp`. This doesn't normally happen with `install.sh`. To allow the program, [check the download](#check-a-download) and try to start the program once. Then open **System Settings** > **Privacy & Security** and click **Open Anyway**. [Apple explains these steps](https://support.apple.com/en-us/102445).
+
 ## Check a download
 
 There's no release yet, so you can't run these checks today. They're for an archive that you download yourself. Put it in the same folder as `SHA256SUMS` from the same release.

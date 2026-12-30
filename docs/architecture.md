@@ -563,7 +563,7 @@ The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_C
 | `component` | Builds the Wasm component once. Runs the library tests and the `command`, `imports`, and `e2e` tests with it on Linux. |
 | `licences` | Writes `THIRD-PARTY-LICENSES.txt` with cargo-about. Fails for a licence that `about.toml` does not accept and for a crate without a licence text. A part written by hand covers the libraries that come with the Rust compiler. |
 | `program` | Runs on macOS and Linux, on arm64 and x86_64. Tests `install.sh`. Builds the program with the component from the first job and packs it with `LICENSE`, `README.md`, and `THIRD-PARTY-LICENSES.txt`. Installs the archive with `install.sh`, checks `--version`, and runs `add` against a mock MCP server. The Wasm file that `add` writes must have the same bytes as the component. On Linux, the program must also run in a root folder that holds nothing else. |
-| `checksums` | Collects the four archives, `SHA256SUMS`, and `install.sh`. |
+| `checksums` | Collects the four archives, `SHA256SUMS`, and `install.sh`. Checks the list of files, modes, and owners in each archive. |
 | `attest` and `draft` | Run only for a pushed tag that matches the version in `Cargo.toml`. They attest the archives and create a draft release. They have never run. |
 
 The manual search and read on one server of each revision remain open, and so does the CI below.
