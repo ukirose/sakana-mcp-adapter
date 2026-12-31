@@ -1,0 +1,8 @@
+# cargo-deny compares the crates in Cargo.lock with the RustSec advisories. The licences
+# are in about.toml.
+[advisories]
+yanked = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

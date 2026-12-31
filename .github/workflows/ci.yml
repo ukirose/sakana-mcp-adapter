@@ -25,6 +25,16 @@ jobs:
       - run: cargo test --locked --workspace --lib
       - run: cargo test --locked -p cli --test imports --test command
 
+  # Fail for a crate with a known vulnerability, a withdrawn version, or an unknown source.
+  dependencies:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command-arguments: advisories sources
+
   e2e:
     strategy:
       fail-fast: false
