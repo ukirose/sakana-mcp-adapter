@@ -640,6 +640,7 @@ The tests do not yet cover tool calls to older public servers. Step 4 includes t
 | Job | Where | What runs |
 |---|---|---|
 | `check` | Ubuntu 24.04 | `cargo fmt --check`, the release build of the Wasm component, Clippy for native targets and Wasm, the workspace library tests, and the `command` and `imports` tests. |
+| `dependencies` | Ubuntu 24.04 | cargo-deny with `deny.toml`. Fails for a crate in `Cargo.lock` with a known vulnerability, a withdrawn version, or a source other than crates.io. |
 | `e2e` | Ubuntu 24.04 on x86_64 and macOS 15 on arm64 | The release build of the Wasm component and the nine tests in `crates/cli/tests/e2e.rs`, one at a time, with the released Sakana Code 0.2.1. Then the test in `crates/cli/tests/everything.rs`. On macOS also the library tests of `cli` and the `command` tests, because file names, links, and locks differ there. |
 
 The `e2e` job downloads the Sakana Code release archive directly, checks its SHA-256 against the value in the workflow, and unpacks it. It sets `SAKANA_BIN` to the executable. It does not run the Sakana Code installer or build Sakana Code from source.

@@ -31,6 +31,8 @@ cargo test --locked --workspace --lib
 cargo test --locked -p cli --test imports --test command
 ```
 
+CI also runs [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) with [deny.toml](deny.toml). It fails if a crate in `Cargo.lock` has a known vulnerability, is a withdrawn version, or comes from a source other than crates.io. A new advisory can fail a PR that changes no dependency. Update the crate in a separate PR.
+
 ### End-to-end tests
 
 Set `SAKANA_BIN` to the path of the Sakana Code 0.2.1 executable, then run the tests.
