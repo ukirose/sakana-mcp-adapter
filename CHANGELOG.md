@@ -1,8 +1,6 @@
 # Changelog
 
-## Unreleased
-
-There's no release yet. This is what `main` can do today.
+## 0.1.0 (2026-12-31)
 
 - `sakana-mcp add NAME URL` fetches the tool list from an MCP server. You select tools from the list. `add` shows you the definitions the model receives. If you confirm with `y`, it writes one Wasm tool module for Sakana Code.
 - `add` supports MCP servers that use Streamable HTTP without login. It supports revisions `2026-07-28`, `2025-11-25`, `2025-06-18`, and `2025-03-26` of the MCP specification. It shows which revision the server uses.
