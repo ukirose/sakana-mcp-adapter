@@ -1,6 +1,6 @@
 # Contributing to sakana-mcp-adapter
 
-I'm developing this unofficial adapter as a personal project. There's no release yet.
+I'm developing this unofficial adapter as a personal project.
 
 ## Report a problem
 
@@ -60,10 +60,10 @@ sh tests/install.sh
 
 For each dependency it checks, `cargo-about` must find a licence that [about.toml](about.toml) allows. The dry run also fails if a licence in the report has no source path.
 
-There's no release yet. This is how a maintainer makes one.
+This is how a maintainer makes a release.
 
-1. Set the version in [Cargo.toml](Cargo.toml). If you change it, update `Cargo.lock` too. Replace the `Unreleased` heading in [CHANGELOG.md](CHANGELOG.md) with that version. Update any text that says there's no release.
-2. Push a tag with `v` followed by the version number, such as `v0.1.0`. After the checks pass, `attest` creates a build attestation for all four archives. Then `draft` creates a draft release. Neither job has run yet.
+1. Set the version in [Cargo.toml](Cargo.toml). If you change it, update `Cargo.lock` too. Set the heading of the top entry in [CHANGELOG.md](CHANGELOG.md) to that version and the release date.
+2. Push a tag with `v` followed by the version number, such as `v0.1.0`. After the checks pass, `attest` creates a build attestation for all four archives. Then `draft` creates a draft release.
 3. Check the draft, then publish it.
 
 ## What to preserve

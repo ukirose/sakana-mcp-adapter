@@ -2,7 +2,7 @@
 
 This document specifies version 0.1 of `sakana-mcp-adapter`.
 
-**Status on 2026-12-30.** Step 1 implements `sakana-mcp add` for servers that use MCP 2026-07-28, the current revision, and the Wasm module that calls their tools. Step 2 adds support for servers that use MCP 2025-11-25, 2025-06-18, or 2025-03-26. This document calls them older servers. Step 3 adds `list` and `remove`. Checks 1 to 5 of step 1 pass on [GitHub Actions on Linux and macOS](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with the released Sakana Code 0.2.1. I ran check 6, the trial with a real model, by hand on 2026-12-30. Section 8 gives the results. All checks for step 1 are now complete. Section 12 describes the remaining steps.
+**Status on 2026-12-31.** Version 0.1.0 is released. Step 1 implements `sakana-mcp add` for servers that use MCP 2026-07-28, the current revision, and the Wasm module that calls their tools. Step 2 adds support for servers that use MCP 2025-11-25, 2025-06-18, or 2025-03-26. This document calls them older servers. Step 3 adds `list` and `remove`. Checks 1 to 5 of step 1 pass on [GitHub Actions on Linux and macOS](https://github.com/ukirose/sakana-mcp-adapter/actions/runs/52673178345) with the released Sakana Code 0.2.1. I ran check 6, the trial with a real model, by hand on 2026-12-30. Section 8 gives the results. All checks for step 1 are now complete. Section 12 describes the remaining steps.
 
 The source references use Sakana Code at commit 7e05ec9 and the MCP specifications dated 2026-07-28, 2025-11-25, 2025-06-18, and 2025-03-26. "Run" marks measurements with Sakana Code 0.2.1 on macOS and a mock of the model API.
 
@@ -473,6 +473,8 @@ In a separate test, I sent arguments from an earlier model trial directly to fou
 
 I reported the empty values to Sakana Code in [SakanaAI/SakanaCode#183](https://github.com/SakanaAI/SakanaCode/issues/183). In [SakanaAI/SakanaCode#184](https://github.com/SakanaAI/SakanaCode/pull/184), I proposed sending `"strict": false`. The maintainers have not yet merged the change.
 
+**Trial through Sakana Code.** On 2026-12-31, I ran a small [manual trial](https://github.com/ukirose/SakanaCode/actions/runs/52921224046) using the released Sakana Code 0.2.1, the public MCP server DeepWiki, and a real model, `fugu-max`. I asked three questions twice each. One named DeepWiki. One named no tool or server. One was about a nonexistent repository. All six times, the model called a tool through the adapter, received the result, and used it in its answer. For the third question, the model received an error both times and answered that the repository was not found. The trial covered only one model, one server, and MCP revision 2026-07-28.
+
 ## 9. Talking to a server
 
 **`discover`.** Discovery sends `tools/list` for revision 2026-07-28. If the first response suggests an older server, discovery tries the handshake. After a successful handshake, discovery requests the tool list again. It returns the revision, the `Link`, and a complete `Vec<Tool>`, or it returns an error. It never returns a partial list. The first matching row determines how it handles each response. For HTTP 422, discovery follows the HTTP 400 rules in the table below. Servers that use versions of the official Rust SDK before 1.0 can return HTTP 422 instead of HTTP 400 when a request lacks a session ID.
@@ -596,7 +598,7 @@ The host prefixes each log entry with the module ID. The module records only the
 | A project that tries to add a server | `sakana-mcp` reads no project files. | |
 | The agent running `sakana-mcp add` | In the standard permission mode, the agent cannot write to the installation folder. | With full access, the agent can already write there. |
 | The module itself | **Run.** With plain `std`, the component imports no file or socket operations. A test compares the built component with a list of allowed imports. A single call to `std::fs` would add Wasm filesystem imports. | |
-| A modified download | There is no release yet. The README describes building from source. `install.sh` verifies the archive's checksum before extracting `sakana-mcp`. The README explains how to verify the build attestation. | The checksum comes from the same release as the archive. `install.sh` does not verify the build attestation. |
+| A modified download | The README describes building from source. `install.sh` verifies the archive's checksum before extracting `sakana-mcp`. The README explains how to verify the build attestation. | The checksum comes from the same release as the archive. `install.sh` does not verify the build attestation. |
 
 ## 12. Steps, proof, later
 
@@ -654,7 +656,7 @@ The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_C
 | 4. 0.1 | Provide builds for macOS and Linux on arm64 and x86_64, with static Linux binaries. Build and test the Wasm component first. Verify that the finished program writes those exact bytes. Provide `install.sh`, checksums, build attestation, and verification instructions in the README. Manually perform a search and a read on one server of each revision. Record the tool names and test date in the README. |
 | 5. Login | Establish how the program and the module can each obtain access without sharing a secret. See the open question below. |
 
-**Step 4 so far.** There is no release and no tag. The repository contains `install.sh` and the release workflow. GitHub runs `.github/workflows/release.yml` when someone pushes a tag that matches `v*`. A pull request triggers a dry run if it changes `Cargo.lock` or another file listed under `pull_request.paths`. Manual runs are also dry runs.
+**Step 4 so far.** Version 0.1.0 is released, but step 4 is not complete. The repository contains `install.sh` and the release workflow. GitHub runs `.github/workflows/release.yml` when someone pushes a tag that matches `v*`. A pull request triggers a dry run if it changes `Cargo.lock` or another file listed under `pull_request.paths`. Manual runs are also dry runs.
 
 | Job | What it does |
 |---|---|
@@ -662,7 +664,7 @@ The `e2e` tests give each test environment its own `HOME`, `SAKANA_HOME`, `XDG_C
 | `licences` | Writes `THIRD-PARTY-LICENSES.txt` with `cargo-about`. Fails if no licence option for a dependency meets the rules in `about.toml`. Also fails if a licence in the report has no source path. A handwritten section in `about.hbs` covers the libraries that come with the Rust compiler. |
 | `program` | Runs on macOS and Linux, on arm64 and x86_64. Tests `install.sh`. Builds `sakana-mcp` with the Wasm component from the `component` job. Packages the program with `LICENSE`, `README.md`, and `THIRD-PARTY-LICENSES.txt`. Uses `install.sh` to install `sakana-mcp` from the archive. Checks `--version`. Runs `add` against a mock MCP server. The Wasm file that `add` writes must have the same bytes as the component. On Linux, uses `chroot` to run `sakana-mcp --version` with no other files in the root directory. |
 | `checksums` | Collects the four archives. Combines their checksums into `SHA256SUMS`. Verifies each archive against `SHA256SUMS`. Checks the list of files, modes, and owners in each archive. Copies `install.sh` into the release folder. |
-| `attest` and `draft` | Run only on a tag push. The tag must consist of `v` followed by the version in `Cargo.toml`. `attest` creates a build attestation for all four archives. `draft` creates a draft release. Neither job has run yet. |
+| `attest` and `draft` | Run only on a tag push. The tag must consist of `v` followed by the version in `Cargo.toml`. `attest` creates a build attestation for all four archives. `draft` creates a draft release. Neither job ran before the tag `v0.1.0`. |
 
 Step 4 still requires manual tests of search and read operations on one server per MCP revision. The CI changes below are also pending.
 

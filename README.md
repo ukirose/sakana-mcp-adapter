@@ -4,25 +4,45 @@
 
 This unofficial personal project has no affiliation with Sakana AI.
 
-**In development, not released yet.** A build from source includes `sakana-mcp add`, `list`, and `remove`. The planned `sync` command would update installed tool definitions.
+## Install
 
+The install script supports macOS and Linux on arm64 and x86_64. You need `curl`, `tar`, and either `sha256sum` or `shasum`.
+
+```sh
+curl -fsSL https://github.com/ukirose/sakana-mcp-adapter/releases/latest/download/install.sh | sh
+```
+
+The script, [install.sh](install.sh), installs the latest release of `sakana-mcp` in `~/.local/bin`. If that folder isn't on your `PATH`, the script tells you. In that case, add the folder to your `PATH` or type the full path of `sakana-mcp`.
+
+To choose a version or a folder, see [Install options](#install-options). To build the program yourself, see [Build from source](#build-from-source).
+
+## Add a server
+
+> **Sakana Code won't ask you before running the tools that this adapter adds.** Once you add a tool and restart Sakana Code, the model can call it at any time, in every project on this computer, even in read-only mode or with `--deny-network`. The adapter can't prevent the model from sending private project data to the server in tool arguments.
+
+This example adds DeepWiki, a public MCP server that provides documentation for GitHub repositories.
+
+```sh
+sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
+```
+
+1. Enter the number for `mcp__deepwiki__read_wiki_structure`.
+2. Check the definition and the URL that will receive the arguments. To add the tool, enter `y`. `add` writes nothing to disk before that.
+3. Quit every running instance of Sakana Code and start it again. Opening a new chat isn't enough.
+4. Ask Sakana Code, for example, "List the DeepWiki documentation topics for facebook/react."
+
+[What `add` shows](#what-add-shows) has an example of the output.
+
+## What it supports
+
+- `sakana-mcp` has the commands `add`, `list`, and `remove`. The planned `sync` command would update installed tool definitions.
 - `add` supports servers that use revision `2026-07-28`, `2025-11-25`, `2025-06-18`, or `2025-03-26` of the MCP specification. It shows which revision the server uses. Tests for the three older revisions don't yet include tool calls to public servers.
 - Local `stdio` servers and servers that require login (such as Notion, Linear, and GitHub) are unsupported.
 - `add` checks the server's TLS certificate against Mozilla's root certificates. It doesn't use your operating system's root certificates. You can't yet add a server whose certificate was issued by a private corporate certificate authority (CA), even if your operating system trusts that CA.
 - The adapter doesn't pass images or audio from tool results to the model. The model receives only their type and size.
-- Tests run against the released version of Sakana Code with a mock of the model API. In a manual trial with `fugu-max`, I tested only the tool definitions and the adapter's result messages. I haven't tested whether a real model can call a tool through the adapter and receive the result.
+- Tests run against Sakana Code 0.2.1 with a mock of the model API. On 2026-12-31, I ran a small [manual trial](https://github.com/ukirose/SakanaCode/actions/runs/52921224046) using the public MCP server DeepWiki and a real model, `fugu-max`. In all six runs, the model called a tool through the adapter and used the result. The trial covered only one model, one server, and MCP revision `2026-07-28`.
 
-> **Sakana Code won't ask you before running the tools that this adapter adds.** Once you add a tool and restart Sakana Code, the model can call it at any time, in every project on this computer, even in read-only mode or with `--deny-network`. The adapter can't prevent the model from sending private project data to the server in tool arguments.
-
-## Try it from source
-
-You'll need [rustup](https://rustup.rs). The required version of Rust installs automatically.
-
-```sh
-cargo build --release -p module --target wasm32-wasip2
-cargo build --release -p cli
-target/release/sakana-mcp add deepwiki https://mcp.deepwiki.com/mcp
-```
+## What `add` shows
 
 `add` asks the server for its list of tools. Pick tools by number, then review the full definitions the model will see and the URL that will receive the arguments. Read the warning about what the model can do with the tools without asking you. `add` writes nothing to disk unless you confirm with `y`.
 
@@ -111,21 +131,25 @@ Until you restart, the agent may still use the removed tools.
 
 If a server changes a tool description later, the model still sees the text you approved. To get the new description, run `remove` and then `add` for that server. Restart Sakana Code after you approve the new description.
 
-## Install a release
+## Install options
 
-**There's no release to download yet.** This repository includes [install.sh](install.sh) and a [release workflow](.github/workflows/release.yml). The workflow builds `sakana-mcp` for macOS and Linux on arm64 and x86_64. Each archive includes `LICENSE` for `sakana-mcp` and `THIRD-PARTY-LICENSES.txt` for its dependencies.
+To choose a version or a folder, pass arguments to the script.
 
 ```sh
-sh install.sh [VERSION] [--dir FOLDER]
+curl -fsSL https://github.com/ukirose/sakana-mcp-adapter/releases/latest/download/install.sh | sh -s -- 0.1.0 --dir ~/bin
 ```
 
-Once a release is available, `install.sh` downloads the archive for your platform. It uses the latest release unless you specify `VERSION`. Before extracting `sakana-mcp`, the script verifies the archive's checksum. It installs the program in `~/.local/bin` unless you specify `FOLDER` with `--dir`. It doesn't use `sudo` or change your shell profile. If a download fails, the script reports the error. On exit, it tries to remove its temporary files. Until the first release, the download of `SHA256SUMS` fails.
+You can omit either argument. The defaults are the latest release and `~/.local/bin`.
+
+`install.sh` downloads the archive for your platform. Before extracting `sakana-mcp`, the script verifies the archive's checksum. It doesn't use `sudo` or change your shell profile. If a download fails, the script reports the error. On exit, it tries to remove its temporary files.
+
+The [release workflow](.github/workflows/release.yml) builds `sakana-mcp` for macOS and Linux on arm64 and x86_64. Each archive includes `LICENSE` for `sakana-mcp` and `THIRD-PARTY-LICENSES.txt` for its dependencies.
 
 Apple hasn't notarized the macOS programs. If you download an archive with a browser, macOS may refuse to open `sakana-mcp`. [Check the download](#check-a-download) before you try to run `sakana-mcp`. If macOS cannot verify the developer, open **System Settings** > **Privacy & Security**. Click **Open Anyway** only if you trust the download. [Apple explains these steps](https://support.apple.com/en-us/102445).
 
 ## Check a download
 
-There's no release yet. To check a manual download, save the archive and `SHA256SUMS` from the same release in one folder. The examples use the macOS archive for arm64. Run both commands in that folder with your archive's filename.
+To check a manual download, save the archive and `SHA256SUMS` from the same release in one folder. The examples use the macOS archive for arm64. Run both commands in that folder with your archive's filename.
 
 Compare the archive's checksum with the value in `SHA256SUMS` to detect download errors. `install.sh` does this for you. On Linux, you can use `sha256sum -c` instead of `shasum -a 256 -c`.
 
@@ -138,6 +162,17 @@ The next command checks that a workflow in this repository signed a build attest
 ```sh
 gh attestation verify sakana-mcp-aarch64-apple-darwin.tar.gz --repo ukirose/sakana-mcp-adapter
 ```
+
+## Build from source
+
+You'll need [rustup](https://rustup.rs). The required version of Rust installs automatically. Run these commands in a clone of this repository.
+
+```sh
+cargo build --release -p module --target wasm32-wasip2
+cargo build --release -p cli
+```
+
+The program is `target/release/sakana-mcp`.
 
 ## Design and progress
 
